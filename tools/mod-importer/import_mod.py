@@ -119,9 +119,15 @@ def find_layers(root):
             ak = lower(a)
             layers = [a] + ([ak['shared']] if 'shared' in ak else [])
             if 'mods' in kids:
-                for m in sorted(kids['mods'].iterdir()):
-                    if m.is_dir() and any((m / x).exists() for x in ('data', 'songs', 'characters', 'images')):
+                mods_dir = kids['mods']
+                # Psych 0.4/0.5: el propio mods/ es el mod (mods/data, mods/weeks…)
+                if any((mods_dir / x).is_dir() for x in ('weeks', 'data', 'songs')):
+                    layers.append(mods_dir)
+                    MOD_LAYERS.append(mods_dir)
+                for m in sorted(mods_dir.iterdir()):
+                    if m.is_dir() and any((m / x).exists() for x in ('data', 'songs', 'characters', 'images')) and m.name.lower() not in ('data', 'songs', 'characters', 'images', 'stages', 'weeks', 'scripts', 'custom_events', 'custom_notetypes', 'sounds', 'music', 'videos', 'fonts', 'shaders'):
                         layers.append(m)
+                        MOD_LAYERS.append(m)
             vfs = VFS(layers)
             has_chars = bool(vfs.glob('characters/*.json'))
             if vfs.glob('data/songs/*/*-metadata.json'):
@@ -170,6 +176,11 @@ def encode_audio(src, dst_noext, mono=False):
 
 TEX_SCALE = {}
 COPIED = {}
+MOD_LAYERS = []
+VIDEOS = []
+EVENT_VALUES = set()
+ENGINE = {'version': None}
+KEEP_ORIGINAL = {'on': False}
 
 
 def copy_atlas(vfs, ref, out_root, keep=None, report=None):
@@ -195,11 +206,13 @@ def _copy_atlas(vfs, ref, out_root, keep=None, report=None):
     dst.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(png) as im:
         w, h = im.size
-    if xml and (max(w, h) > MAX_TEX or w * h > MAX_TEX * MAX_TEX * 0.55):
+    if KEEP_ORIGINAL['on'] and max(w, h) <= 16384:
+        pass  # se copia tal cual (sin reempaquetar ni reducir)
+    elif xml and (max(w, h) > MAX_TEX or w * h > MAX_TEX * MAX_TEX * 0.55):
         res = repack(png, xml, dst, keep)
         log(f'Atlas {ref}: {w}x{h} → {res["sheet"][0]}x{res["sheet"][1]} (escala {res["scale"]}, {res["gpuMB_before"]}→{res["gpuMB_after"]} MB de GPU)')
         return res['scale']
-    if not xml and max(w, h) > MAX_TEX:
+    elif not xml and max(w, h) > MAX_TEX:
         f = MAX_TEX / max(w, h)
         with Image.open(png) as im:
             im.resize((round(w * f), round(h * f)), Image.LANCZOS).save(str(dst) + '.png', optimize=True)
@@ -414,6 +427,10 @@ def copy_lua(vfs, out, songs, chars_needed, custom_events, report):
                 encode_audio(snd, out / 'sounds' / lit)
                 snds += 1
                 break
+        vid = vfs.get(f'videos/{lit}') if lit.lower().endswith(('.mp4', '.webm')) else (vfs.get(f'videos/{lit}.mp4') or vfs.get(f'videos/{lit}.webm'))
+        if vid:
+            write(out / 'videos' / vid.name, vid)
+            VIDEOS.append(vid.name)
         fnt = vfs.get(f'fonts/{lit}') or vfs.get(f'fonts/{lit}.ttf') or vfs.get(f'fonts/{lit}.otf')
         if fnt:
             dst = f'fonts/{fnt.name}'
@@ -433,16 +450,35 @@ def copy_ui(vfs, out, report):
             sng = ch['song'] if isinstance(ch.get('song'), dict) else ch
             if sng.get('arrowSkin'):
                 skins.add(str(sng['arrowSkin']))
+            if sng.get('splashSkin'):
+                skins.add(str(sng['splashSkin']))
         except Exception:
             pass
+    skins |= {'noteSplashes', 'HURTnoteSplashes'}
+    # texturas que se pasan como valor de eventos (p. ej. cambios de skin de notas o imágenes de eventos)
+    for v in EVENT_VALUES:
+        v = v.strip()
+        if v and len(v) < 100 and vfs.get(f'images/{v}.png'):
+            if vfs.get(f'images/{v}.xml'):
+                skins.add(v)
+            else:
+                copy_atlas(vfs, v, out, None, report)
     for k in vfs.glob('images/noteskins/*.png'):
         skins.add('noteSkins/' + Path(vfs.get(k).name).stem)
     got = [sk for sk in sorted(skins) if vfs.get(f'images/{sk}.png') and vfs.get(f'images/{sk}.xml') and copy_atlas(vfs, sk, out, None, report) is not None]
     if got:
         log('Skins de notas: ' + ', '.join(got))
-    for n in ('sick', 'good', 'bad', 'shit', 'ready', 'set', 'go', 'healthBar', 'timeBar'):
+    for n in ('sick', 'good', 'bad', 'shit', 'ready', 'set', 'go', 'healthBar', 'timeBar', 'combo', *[f'num{i}' for i in range(10)]):
         if vfs.get(f'images/{n}.png'):
             copy_atlas(vfs, n, out, None, report)
+    # sonidos y música del juego base que usa la partida (cuenta atrás, fallos, game over)
+    for kind, names in (('sounds', ('intro3', 'intro2', 'intro1', 'introGo', 'missnote1', 'missnote2', 'missnote3', 'fnf_loss_sfx')), ('music', ('gameOver', 'gameOverEnd'))):
+        for n in names:
+            for ext in ('ogg', 'mp3', 'wav'):
+                f = vfs.get(f'{kind}/{n}.{ext}')
+                if f:
+                    encode_audio(f, out / kind / n)
+                    break
     for f in ('vcr.ttf', 'pixel.otf'):
         src = vfs.get(f'fonts/{f}')
         if src:
@@ -459,8 +495,9 @@ def import_psych(vfs, out, meta, report):
     pack = vfs.json('pack.json') or {}
     # canciones y dificultades: weeks/*.json o carpetas de data/
     songs = []
-    for wk in vfs.glob('weeks/*.json'):
-        w = vfs.json(wk) or {}
+    wvfs = VFS(MOD_LAYERS) if MOD_LAYERS else vfs
+    for wk in wvfs.glob('weeks/*.json'):
+        w = wvfs.json(wk) or {}
         diffs = [d.strip().lower() for d in str(w.get('difficulties', '') or '').split(',') if d.strip()]
         for sng in w.get('songs', []):
             if isinstance(sng, list) and sng:
@@ -498,20 +535,30 @@ def import_psych(vfs, out, meta, report):
             ch = vfs.json(avail[d]) or {}
             s = ch['song'] if isinstance(ch.get('song'), dict) else ch
             bpm = bpm or s.get('bpm', 0)
+            legacy = engine_lt(0, 5)
             for slot, key in (('bf', 'player1'), ('dad', 'player2'), ('gf', 'gfVersion')):
-                c = s.get(key) or (s.get('player3') if key == 'gfVersion' else None)
+                if legacy and slot == 'gf':
+                    c = s.get('player3') or 'gf'  # Psych 0.4: gfVersion no existe; sin player3 → 'gf'
+                else:
+                    c = s.get(key) or (s.get('player3') if key == 'gfVersion' else None)
                 if c:
                     chars_needed.setdefault(str(c), slot == 'bf')
             if s.get('stage'):
                 stages_needed.add(str(s['stage']))
-            evs = list(s.get('events', []))
             ej = vfs.json(f'data/{sid}/events.json')
-            if ej:
-                evs += (ej['song'] if isinstance(ej.get('song'), dict) else ej).get('events', [])
+            ejs = (ej['song'] if isinstance(ej.get('song'), dict) else ej) if ej else {}
+            evs = [] if legacy else list(s.get('events', [])) + list(ejs.get('events', []))
+            # eventos antiguos: notas con noteData < 0 dentro de las secciones (chart y events.json)
+            for src in (s, ejs):
+                for sec in src.get('notes', []) or []:
+                    for n in (sec.get('sectionNotes', []) if isinstance(sec, dict) else []):
+                        if isinstance(n, list) and len(n) > 2 and isinstance(n[1], (int, float)) and n[1] < 0:
+                            evs.append([n[0], [[str(n[2]), str(n[3]) if len(n) > 3 else '', str(n[4]) if len(n) > 4 else '']]])
             for e in evs:
                 for sub in (e[1] if isinstance(e, list) and len(e) > 1 and isinstance(e[1], list) else []):
                     if not sub:
                         continue
+                    EVENT_VALUES.update(str(x) for x in sub[1:3])
                     if sub[0] == 'Change Character' and len(sub) > 2:
                         chars_needed.setdefault(str(sub[2]).strip(), str(sub[1]).lower().strip() in ('bf', 'boyfriend', '0'))
                     elif sub[0] not in BUILTIN_EVENTS:
@@ -557,6 +604,9 @@ def import_psych(vfs, out, meta, report):
     LUA_WANTED.update(f'stages/{st}.lua'.lower() for st in stages_needed if vfs.get(f'stages/{st}.lua'))
     copy_lua(vfs, out, result_songs, chars_needed, custom_events, report)
     copy_ui(vfs, out, report)
+    # personaje de la pantalla de game over (Psych 0.4: GameOverSubstate.characterName = 'bf')
+    if engine_lt(0, 5) and vfs.get('characters/bf.json'):
+        chars_needed.setdefault('bf', True)
     # personajes
     for cid, is_player in list(chars_needed.items()):
         cj = vfs.json(f'characters/{cid}.json')
@@ -574,9 +624,12 @@ def import_psych(vfs, out, meta, report):
         if sc is None:
             report.append(f'Personaje «{cid}»: no se encontró su imagen images/{image}.png.')
             continue
-        cj['image'] = image
         (out / 'characters').mkdir(parents=True, exist_ok=True)
-        (out / 'characters' / f'{cid}.json').write_text(json.dumps(cj, indent=1, ensure_ascii=False), encoding='utf-8')
+        if str(cj.get('image', '')) == image:
+            write(out / 'characters' / f'{cid}.json', vfs.get(f'characters/{cid}.json'))  # el JSON original, sin tocar
+        else:
+            cj['image'] = image
+            (out / 'characters' / f'{cid}.json').write_text(json.dumps(cj, indent=1, ensure_ascii=False), encoding='utf-8')
         icon = str(cj.get('healthicon', cid))
         src_icon = vfs.get(f'images/icons/icon-{icon}.png') or vfs.get(f'images/icons/{icon}.png')
         if src_icon:
@@ -616,8 +669,10 @@ def import_psych(vfs, out, meta, report):
     no_lua = sorted(e for e in custom_events if not vfs.get(f'custom_events/{e}.lua'))
     if no_lua:
         report.append('Eventos personalizados sin script: ' + ', '.join(no_lua))
-    if [k for k in vfs.files if k.endswith(('.mp4', '.webm'))]:
-        report.append('Incluye vídeos/cinemáticas, que no se reproducen.')
+    if VIDEOS:
+        report.append(f'{len(set(VIDEOS))} vídeo(s) de cinemáticas incluidos (se reproducen con startVideo).')
+    elif [k for k in vfs.files if k.endswith(('.mp4', '.webm')) and not k.startswith('videos/ugh') and not k.startswith('videos/guns') and not k.startswith('videos/stress')]:
+        report.append('El mod trae vídeos que ningún script reproduce: no se copiaron.')
     if vfs.glob('shaders/*.frag'):
         report.append('Shaders propios (efectos visuales GLSL) no se aplican.')
     return result_songs, pack
@@ -698,6 +753,29 @@ def make_cover(out, title, subtitle):
     c.convert('RGB').resize((640, 360), Image.LANCZOS).save(out / 'cover.webp', quality=82)
 
 
+def engine_lt(major, minor):
+    v = ENGINE['version']
+    if not v:
+        return False
+    m = re.match(r'(\d+)\.(\d+)', v)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) < (major, minor)
+
+
+def detect_engine(root):
+    """Versión del motor del .exe (Psych Engine guarda su versión como texto en el ejecutable)."""
+    for exe in root.rglob('*.exe'):
+        if exe.stat().st_size < 5_000_000:
+            continue
+        data = exe.read_bytes()
+        if b'psychEngineVersion' not in data and b'Psych Engine v' not in data:
+            continue
+        found = re.findall(rb'[^\x20-\x7e](0\.[4-9]\.\d+[a-z]?)\x00', data)
+        vers = [v.decode() for v in found if v not in (b'0.2.7', b'0.2.8', b'0.2.7.1')]
+        if vers:
+            return vers[0]
+    return None
+
+
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser(description='Importa un mod de FNF a Funkade.')
@@ -705,10 +783,18 @@ def main():
     ap.add_argument('--id'); ap.add_argument('--name'); ap.add_argument('--category', default='Mods de la comunidad')
     ap.add_argument('--description'); ap.add_argument('--author'); ap.add_argument('--popularity', type=int, default=60)
     ap.add_argument('--out', default='public/mods'); ap.add_argument('--report')
+    ap.add_argument('--sin-optimizar', action='store_true', help='(por defecto) copia las texturas tal cual')
+    ap.add_argument('--optimizar', action='store_true', help='reempaqueta y reduce texturas grandes (puede quitar frames que solo usan los scripts)')
     a = ap.parse_args()
+    # Por defecto el mod se copia tal cual: reempaquetar quitaba frames que solo usan los scripts y estropeaba sprites.
+    # Si una GPU no admite una textura tan grande, la web la reduce al cargarla en ese equipo.
+    KEEP_ORIGINAL['on'] = not a.optimizar
     with tempfile.TemporaryDirectory() as tmp:
         root = extract(a.input, tmp)
         layers, kind = find_layers(root)
+        ENGINE['version'] = detect_engine(root)
+        if ENGINE['version']:
+            log(f'Motor del ejecutable: Psych Engine {ENGINE["version"]}')
         log(f'Formato detectado: {kind} · capas: ' + ', '.join(str(l.relative_to(root)) or '.' for l in layers))
         vfs = VFS(layers)
         is_build = layers[0].name.lower() == 'assets'
@@ -742,6 +828,8 @@ def main():
             'description': desc, 'category': a.category, 'cover': 'cover.webp', 'popularity': a.popularity,
             'compatibility': 'partial' if partial else 'full', 'compatNotes': report[:8], 'songs': songs,
         }
+        if ENGINE['version']:
+            manifest['engine'] = f"psych-{ENGINE['version']}"
         if TEX_SCALE:
             manifest['textureScale'] = {k: round(v, 5) for k, v in sorted(TEX_SCALE.items())}
         if FONTS:

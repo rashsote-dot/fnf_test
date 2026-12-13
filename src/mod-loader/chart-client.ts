@@ -25,16 +25,16 @@ function getWorker(): Worker | null {
 }
 
 /** Convierte un chart en el worker; si los workers no están disponibles, lo hace en el hilo principal. */
-export async function convertChart(format: ModFormat, song: string, diff: string, files: Record<string, Blob | null>): Promise<InternalChart> {
+export async function convertChart(format: ModFormat, song: string, diff: string, files: Record<string, Blob | null>, engine?: string): Promise<InternalChart> {
   const w = getWorker();
   if (w) {
     const id = ++seq;
     return new Promise((res, rej) => {
       pending.set(id, { res, rej });
-      w.postMessage({ id, format, song, diff, files });
+      w.postMessage({ id, format, song, diff, files, engine });
     });
   }
   const parsed: Record<string, any> = {};
   for (const [k, b] of Object.entries(files)) parsed[k] = b ? JSON.parse(await b.text()) : null;
-  return getAdapter(format).parseChart(parsed, song, diff);
+  return getAdapter(format).parseChart(parsed, song, diff, engine);
 }

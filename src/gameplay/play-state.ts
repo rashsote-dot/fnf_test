@@ -24,6 +24,9 @@ import { accuracy, applyHit, applyMiss, findHittable, grade, HIT_WINDOW, judge, 
 import { NoteSkin } from './noteskin';
 import { PSYCH_UI, type SharedAssets } from './shared';
 import { Input } from '../input/input';
+import { isLegacyPsych } from '../adapters/psych';
+import { CONFIRM_SHIFT, FxSprite, legacyRating, newLegacyScore, recalcRating, SAFE_ZONE, scoreText, SPLASH_COLORS, type LegacyScore } from './psych-legacy';
+import { LuaError } from '../lua/lua';
 
 const SWAG = 160 * 0.7; // 112 px entre carriles (Note.swagWidth de FNF)
 
@@ -34,6 +37,12 @@ interface GNote {
   texture: string; hitCausesMiss: boolean; ignoreNote: boolean; noAnimation: boolean; noMissAnimation: boolean;
   hitHealth: number; missHealth: number; alpha: number; visible: boolean; offsetX: number; offsetY: number;
   angle: number; multAlpha: number; spawned: boolean; extra: Record<string, unknown>;
+  /** Psych 0.4: tiempos de las piezas del sostenido (Note con isSustainNote) y progreso */
+  pieces?: number[]; piece?: number; oPiece?: number;
+  /** duración original del sostenido según el chart */
+  len0?: number;
+  /** Psych 0.4: instante en que la nota sale de pantalla y cuenta como fallo */
+  killAt?: number;
 }
 
 interface LText { tag: string; s: Sprite; text: string; width: number; x: number; y: number; size: number; color: string; font: string; align: string; border: number; borderColor: string; dirty: boolean; measured: number; added: boolean }
@@ -153,6 +162,25 @@ export class PlayState implements Scene, PsychHost {
   };
   private flags: Record<string, boolean> = { showRating: true, showComboNum: true, showCombo: true };
   private timeText: LText | null = null;
+  // ---------------- Psych 0.4.x (manifest.engine)
+  /** el ejecutable original usa Psych Engine 0.4.x: se imita su comportamiento exacto */
+  readonly legacy: boolean;
+  private lg: LegacyScore = newLegacyScore();
+  private fx: FxSprite[] = [];
+  private cdFx: FxSprite[] = [];
+  private splashes: FxSprite[] = [];
+  private splashAtlases = new Map<string, Atlas | null>();
+  private music = new Map<string, AudioBuffer | null>();
+  private deathChar: Character | null = null;
+  private dead: null | { bf: Character; follow: boolean; target: { x: number; y: number }; pos: { x: number; y: number }; confirmAt: number; fade: number; loop: AudioBufferSourceNode | null; t: number } = null;
+  private introAt = 0;
+  private introDone = true;
+  private scoreScale = 1;
+  private scoreTw = 0;
+  private botSine = 0;
+  private timeAlpha = 0;
+  private camFocusList: { t: number; target: string }[] = [];
+  private legacyTexts = new Map<string, LText>();
   private videoEl: HTMLVideoElement | null = null;
   private videoUrl: string | null = null;
   private timeShown = '';
@@ -162,6 +190,7 @@ export class PlayState implements Scene, PsychHost {
     for (const [k, v] of Object.entries(mod.manifest.textureScale ?? {})) this.scope.texScales[k.toLowerCase()] = v;
     this.conductor = new Conductor(audio.ctx);
     this.input = new Input();
+    this.legacy = isLegacyPsych(mod.manifest.engine);
   }
 
   // ================================================================ PsychHost (datos que leen los scripts)
@@ -199,7 +228,7 @@ export class PlayState implements Scene, PsychHost {
       try { files[f.key] = await source.blob(f.path); }
       catch (e) { if (f.optional && e instanceof LoadError) files[f.key] = null; else throw e; }
     }));
-    this.chart = await convertChart(manifest.format, this.songId, this.diff, files);
+    this.chart = await convertChart(manifest.format, this.songId, this.diff, files, manifest.engine);
     this.warnings.push(...this.chart.warnings);
     step('Chart convertido');
 
@@ -328,7 +357,18 @@ export class PlayState implements Scene, PsychHost {
       } catch { this.warnings.push(`Fuente no cargada: ${f}`); }
     }));
 
-    await Promise.all([audioP, charP, extraP, stageP, scriptsP, fontsP, skinP, preloadP]);
+    // Psych 0.4: sonidos de la cuenta atrás y de fallo, game over, salpicaduras y barras del propio juego
+    const legacyP = this.legacy ? (async () => {
+      await Promise.all([
+        ...['intro3', 'intro2', 'intro1', 'introGo', 'missnote1', 'missnote2', 'missnote3', 'fnf_loss_sfx'].map((n) => this.loadSound(n)),
+        ...['gameOver', 'gameOverEnd'].map((n) => this.loadMusic(n)),
+        ...['healthBar', 'timeBar'].map((n) => this.modImage(n)),
+        this.loadSplash(this.chart.splashSkin || 'noteSplashes'),
+        (async () => { if (this.hasFile('characters/bf.json')) this.deathChar = await this.loadCharacter('bf', true, false, true); })(),
+      ]);
+    })() : Promise.resolve();
+
+    await Promise.all([audioP, charP, extraP, stageP, scriptsP, fontsP, skinP, preloadP, legacyP]);
     this.setup();
 
     if (luaCode.size) {
@@ -336,12 +376,13 @@ export class PlayState implements Scene, PsychHost {
       for (const [name, code] of luaCode) {
         const entry = this.lua.load(name, code);
         // como en Psych, onCreate se llama justo después de cargar cada script
+        if (this.legacy) for (const [k, v] of Object.entries({ isStoryMode: false, seenCutscene: false, difficulty: 1, curBpm: this.bpmAt(0), inGameOver: false, botPlay: settings.botplay, ghostMisses: 0 })) entry.I.G.set(k, v);
         const fn = entry.I.G.get('onCreate');
         if (!entry.closed && fn !== undefined) {
           try { entry.I.protectedCall(fn, []); } catch (e) { this.scriptError(name + ':onCreate', (e as Error).message); }
         }
       }
-      this.lua.call('onCreatePost');
+      if (!this.legacy) this.lua.call('onCreatePost'); // 0.4 no tiene onCreatePost
       this.rebuildWorld();
     }
     step('Listo');
@@ -356,6 +397,17 @@ export class PlayState implements Scene, PsychHost {
   private luaScriptList(): string[] {
     const files = this.files().filter((f) => f.toLowerCase().endsWith('.lua'));
     if (!files.length) return [];
+    if (this.legacy) {
+      // Psych 0.4.2 (PlayState.create): stages/<escenario>.lua, custom_notetypes y custom_events usados por el chart
+      // y data/<canción>/script.lua. No carga la carpeta scripts/ ni otros .lua de data/<canción>/.
+      const out: string[] = [];
+      const want = (p: string) => { const r = this.fileSet!.get(p.toLowerCase()); if (r && !out.includes(r)) out.push(r); };
+      if (this.chart.stage) want(`stages/${this.chart.stage}.lua`);
+      for (const t of new Set(this.chart.notes.map((n) => n.type ?? '').filter(Boolean))) want(`custom_notetypes/${t}.lua`);
+      for (const e of new Set(this.chart.events.map((e) => e.raw?.[0] ?? '').filter(Boolean))) want(`custom_events/${e}.lua`);
+      want(`data/${this.songId}/script.lua`);
+      return out;
+    }
     const out: string[] = [];
     const add = (pred: (f: string) => boolean) => { for (const f of files) if (pred(f.toLowerCase()) && !out.includes(f)) out.push(f); };
     add((f) => /^scripts\/[^/]+\.lua$/.test(f));
@@ -397,6 +449,31 @@ export class PlayState implements Scene, PsychHost {
     return a;
   }
 
+  private async loadMusic(name: string): Promise<AudioBuffer | null> {
+    if (this.music.has(name)) return this.music.get(name)!;
+    this.music.set(name, null);
+    try { const b = await this.audio.load(this.mod.source, 'music/' + name, true); this.music.set(name, b); return b; } catch { return null; }
+  }
+
+  private async loadSplash(name: string): Promise<Atlas | null> {
+    const key = name.toLowerCase();
+    if (this.splashAtlases.has(key)) return this.splashAtlases.get(key)!;
+    this.splashAtlases.set(key, null);
+    let a: Atlas | null = null;
+    const p = `images/${name}`;
+    if (this.hasFile(p + '.png') && this.hasFile(p + '.xml')) { try { a = await this.scope.atlas(this.realPath(p + '.png').slice(0, -4)); } catch { a = null; } }
+    this.splashAtlases.set(key, a);
+    return a;
+  }
+
+  private playBuffer(buf: AudioBuffer | null | undefined, volume: number, loop = false): AudioBufferSourceNode | null {
+    if (!buf) return null;
+    const src = this.audio.ctx.createBufferSource(); src.buffer = buf; src.loop = loop;
+    const g = this.audio.ctx.createGain(); g.gain.value = volume;
+    src.connect(g); g.connect(this.audio.sfx); src.start();
+    return src;
+  }
+
   private async loadSound(name: string): Promise<AudioBuffer | null> {
     if (this.sounds.has(name)) return this.sounds.get(name)!;
     this.sounds.set(name, null);
@@ -436,7 +513,7 @@ export class PlayState implements Scene, PsychHost {
   private setup() {
     const st = this.stage;
     this.defaultZoom = st.zoom;
-    this.cameraSpeed = st.cameraSpeed ?? 1;
+    this.cameraSpeed = this.legacy ? 1 : st.cameraSpeed ?? 1; // 0.4 no lee camera_speed
     this.camGame.zoom = st.zoom;
     this.camGame.bgColor = st.bgColor;
     const stageCharacterScale = (st.pixelZoom ?? 1) * (st.characterScale ?? 1);
@@ -446,6 +523,7 @@ export class PlayState implements Scene, PsychHost {
       c.setStageScale(stageCharacterScale);
       c.place(st.chars[slot].x, st.chars[slot].y);
       c.z = st.chars[slot].z;
+      if (slot === 'gf' && this.mod.manifest.format === 'psych') c.scrollX = c.scrollY = 0.95; // Psych: gf.scrollFactor.set(0.95, 0.95)
       if (slot === 'gf' && st.hideGf) c.visible = false;
     }
     for (const [k, c] of this.altChars) {
@@ -453,6 +531,7 @@ export class PlayState implements Scene, PsychHost {
       c.setStageScale(stageCharacterScale);
       c.place(st.chars[slot].x, st.chars[slot].y);
       c.z = st.chars[slot].z;
+      if (slot === 'gf' && this.mod.manifest.format === 'psych') c.scrollX = c.scrollY = 0.95;
     }
     this.rebuildWorld();
 
@@ -466,6 +545,7 @@ export class PlayState implements Scene, PsychHost {
     });
     this.speed = settings.scrollSpeed > 0 ? settings.scrollSpeed : this.chart.scrollSpeed;
     this.speedObj.v = 1;
+    if (this.legacy) this.setupLegacyNotes();
 
     // receptores (strums): 0..3 oponente, 4..7 jugador — posiciones de Psych (x = 42 + 50 + 112·i [+640], y = 50 / 570)
     const y = settings.downscroll ? VIEW_H - 150 : 50;
@@ -492,13 +572,27 @@ export class PlayState implements Scene, PsychHost {
     this.syncScrollLayout();
     this.countdown.visible = false;
 
+    this.camFocusList = this.chart.events.filter((e) => e.name === 'camFocus').map((e) => ({ t: e.t, target: String(e.v.target) }));
     this.focus = (this.chart.events.find((e) => e.name === 'camFocus')?.v.target as CharSlot) ?? 'dad';
-    this.computeCamTarget();
-    this.camPos.x = this.camTarget.x; this.camPos.y = this.camTarget.y;
+    if (this.legacy) {
+      // 0.4.2: los receptores se crean al empezar la cuenta atrás; la cámara parte de GF y va a la sección 0
+      for (const s of this.strums) s.alpha = 0;
+      this.introDone = true;
+      this.legacyCamInit();
+    } else {
+      this.computeCamTarget();
+      this.camPos.x = this.camTarget.x; this.camPos.y = this.camTarget.y;
+    }
     this.applyCam();
 
     this.input.onLane = (lane, down, ts) => this.onLane(lane, down, ts);
     this.input.onKey = (e) => {
+      if (this.dead) {
+        if (e.repeat) return true;
+        if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); this.deathConfirm(); return true; }
+        if (e.code === 'Escape' || e.code === 'Backspace') { e.preventDefault(); this.deathExit(); return true; }
+        return true;
+      }
       if ((e.code === 'Escape' || e.code === 'Enter') && !e.repeat && this.started && !this.ended) { e.preventDefault(); this.hooks.onPauseRequest(); return true; }
       if (e.code === 'KeyR' && !e.repeat && this.started && !this.ended && !this.paused) { this.restart(); return true; }
     };
@@ -559,10 +653,554 @@ export class PlayState implements Scene, PsychHost {
     this.world = game.sort(byZ); this.hudList = hud.sort(byZ); this.otherList = other.sort(byZ);
   }
 
+  // ================================================================ Psych 0.4.x
+  private get roundedSpeed() { return Math.round(this.speed * 100) / 100; }
+  private get legacyStrumY() { return settings.downscroll ? VIEW_H - 150 : 50; }
+  /** ms que tarda una nota en salir de pantalla tras su tiempo (ahí 0.4.2 la elimina y cuenta el fallo) */
+  private killDelta(h: number) { const v = 0.45 * Math.max(0.01, this.roundedSpeed); return settings.downscroll ? (VIEW_H - this.legacyStrumY) / v : (this.legacyStrumY + h) / v; }
+
+  /** Notas como las genera 0.4.2: los sostenidos son piezas cada stepCrochet (BPM inicial) y desaparecen si duran menos de un paso */
+  private setupLegacyNotes() {
+    const rs = Math.round(this.chart.scrollSpeed * 100) / 100 || 1;
+    const step0 = 15000 / this.chart.bpm;
+    for (const n of this.notes) {
+      n.piece = 0; n.oPiece = 0; n.pieces = undefined;
+      n.len0 ??= n.len;
+      const floorSus = Math.floor(n.len0 / step0);
+      if (floorSus > 0) {
+        n.pieces = [];
+        for (let k = 0; k <= floorSus; k++) n.pieces.push(n.t + step0 * k + step0 / rs);
+        n.len = n.pieces[n.pieces.length - 1] - n.t + step0 * 0.5;
+      } else n.len = 0;
+    }
+  }
+
+  private legacyFocusAt(t: number): 'bf' | 'dad' {
+    let f = 'dad';
+    for (const c of this.camFocusList) { if (c.t > t + 1) break; f = c.target; }
+    return f === 'bf' ? 'bf' : 'dad';
+  }
+
+  /** snapCamFollowToPos(gf + cameraPosition) y moveCameraSection(0) de PlayState.create */
+  private legacyCamInit() {
+    const g = this.chars.gf ?? this.chars.dad;
+    if (g) { this.camPos.x = g.midX() + g.def.cameraOffset[0]; this.camPos.y = g.midY() + g.def.cameraOffset[1]; }
+    this.camTarget.x = this.camPos.x; this.camTarget.y = this.camPos.y;
+    this.legacyMoveSection(0);
+  }
+
+  /** moveCameraSection de 0.4.2 */
+  private legacyMoveSection(t: number) {
+    const f = this.legacyFocusAt(t);
+    this.focus = f;
+    const c = this.chars[f];
+    if (!c) return;
+    const st = this.stage.chars[f];
+    const co = c.def.cameraOffset;
+    this.camTarget.x = c.midX() + st.cam[0] + (f === 'bf' ? -co[0] : co[0]);
+    this.camTarget.y = c.midY() + st.cam[1] + co[1];
+  }
+
+  private legacyRecalc() {
+    recalcRating(this.lg);
+    const l = this.lua;
+    if (l) { l.setVar('score', this.lg.score); l.setVar('misses', this.lg.misses); l.setVar('ghostMisses', this.lg.misses); l.setVar('hits', this.lg.hits); l.setVar('rating', Number.isNaN(this.lg.pct) ? 0 : this.lg.pct); l.setVar('ratingName', this.lg.name); }
+    const tl = this.tally;
+    tl.score = this.lg.score; tl.miss = this.lg.misses; tl.combo = this.lg.combo; if (tl.combo > tl.maxCombo) tl.maxCombo = tl.combo;
+  }
+
+  /** cuenta atrás de startCountdown (tick 0 = "3"… tick 4) */
+  private legacyCountdownTick(tick: number) {
+    const gf = this.chars.gf, bf = this.chars.bf, dad = this.chars.dad;
+    const loopsLeft = 4 - tick;
+    if (gf && !gf.stunned && !gf.anim!.name.startsWith('sing')) gf.danceNow(false);
+    if (loopsLeft % 2 === 0) {
+      if (bf && !bf.anim!.name.startsWith('sing')) bf.danceNow(false);
+      if (dad && !dad.anim!.name.startsWith('sing') && !dad.stunned) dad.danceNow(false);
+    } else if (dad && dad.def.danceEvery === 1 && !dad.stunned && !dad.anim!.name.startsWith('sing')) dad.danceNow(false);
+    const sounds = ['intro3', 'intro2', 'intro1', 'introGo'];
+    if (tick < 4) this.playBuffer(this.sounds.get(sounds[tick]), 0.6);
+    if (tick >= 1 && tick <= 3) {
+      const a = this.modImages.get(['ready', 'set', 'go'][tick - 1]);
+      const f = a?.frames[0];
+      if (f) {
+        // add(ready) sin cámara → camGame con scrollFactor 0; "y: ready.y += 100" mueve el sprite al instante
+        const s = new FxSprite(f);
+        s.scaleX = s.scaleY = a!.texMul; s.scrollX = s.scrollY = 0;
+        const w = f.fw * a!.texMul, h = f.fh * a!.texMul;
+        s.x = (VIEW_W - w) / 2; s.y = (VIEW_H - h) / 2 + 100;
+        s.cubeFade = true; s.fadeDur = 60000 / this.bpmAt(-1); s.lifeEnd = s.fadeDur;
+        this.cdFx.push(s);
+      }
+    }
+    this.lua?.call('onCountdownTick', [tick]);
+  }
+
+  /** stepHit/beatHit de 0.4.2 (solo con curStep > 0) */
+  private legacyBeatHit(beat: number, t: number) {
+    this.curBeatI = beat;
+    const lua = this.lua;
+    const must = this.legacyFocusAt(t) === 'bf';
+    lua?.setVar('mustHitSection', must);
+    if (!this.forcedCam && !this.ended) this.legacyMoveSection(t);
+    if (this.camZooming && this.camGame.zoom < 1.35 && beat % 4 === 0) { this.camGame.zoom += 0.015; this.camHud.zoom += 0.03; }
+    // iconP.setGraphicSize(width + 30)
+    for (const ic of this.icons) { const w = (ic.frame?.fw ?? 150) * ic.scaleX; ic.scaleX = ic.scaleY = ((w + 30) / (ic.frame?.fw ?? 150)); }
+    const gf = this.chars.gf, bf = this.chars.bf, dad = this.chars.dad;
+    if (gf && !gf.stunned && !gf.anim!.name.startsWith('sing') && beat % Math.max(1, Math.round(gf.danceSpeed)) === 0) gf.danceNow(false);
+    if (beat % 2 === 0) {
+      if (bf && !bf.anim!.name.startsWith('sing')) bf.danceNow(false);
+      if (dad && !dad.anim!.name.startsWith('sing') && !dad.stunned) dad.danceNow(false);
+    } else if (dad && dad.def.danceEvery === 1 && !dad.anim!.name.startsWith('sing') && !dad.stunned) dad.danceNow(false);
+    if (lua) { lua.setVar('curBeat', beat); lua.call('onBeatHit'); }
+  }
+
+  /** popUpScore de 0.4.2: puntuación y números en el mundo (camGame) con física */
+  private legacyPopUp(rating: string) {
+    const crochet = 60000 / this.bpmAt(Math.max(0, this.songT));
+    const a = this.modImages.get(rating);
+    const coolX = VIEW_W * 0.55;
+    if (a) {
+      const f = a.frames[0];
+      const s = new FxSprite(f);
+      const w0 = f.fw * a.texMul, h0 = f.fh * a.texMul;
+      s.x = coolX - 40; s.y = (VIEW_H - h0) / 2 - 60;
+      s.scaleX = s.scaleY = 0.7 * a.texMul;
+      s.ay = 550; s.vy = -(140 + Math.floor(Math.random() * 36)); s.vx = -Math.floor(Math.random() * 11);
+      s.fadeDelay = crochet; s.fadeDur = 200; s.lifeEnd = crochet + 200;
+      void w0;
+      this.fx.push(s);
+    }
+    const combo = this.lg.combo;
+    const digits: number[] = [];
+    if (combo >= 1000) digits.push(Math.floor(combo / 1000) % 10);
+    digits.push(Math.floor(combo / 100) % 10, Math.floor(combo / 10) % 10, combo % 10);
+    if (!(combo >= 10 || combo === 0)) return;
+    digits.forEach((d, i) => {
+      const na = this.modImages.get('num' + d);
+      if (!na) return;
+      const f = na.frames[0];
+      const s = new FxSprite(f);
+      const w0 = f.fw * na.texMul, h0 = f.fh * na.texMul;
+      s.x = coolX + 43 * i - 90; s.y = (VIEW_H - h0) / 2 + 80;
+      s.scaleX = s.scaleY = 0.5 * na.texMul;
+      s.ay = 200 + Math.floor(Math.random() * 101); s.vy = -(140 + Math.floor(Math.random() * 21)); s.vx = Math.random() * 10 - 5;
+      s.fadeDelay = crochet * 2; s.fadeDur = 200; s.lifeEnd = crochet * 2 + 200;
+      void w0;
+      this.fx.push(s);
+    });
+  }
+
+  /** NoteSplash de 0.4.2 */
+  private legacySplash(n: GNote) {
+    const strum = this.strums[4 + n.lane];
+    const tex = (n.extra.noteSplashTexture as string | undefined) || this.chart.splashSkin || 'noteSplashes';
+    const key = tex.toLowerCase();
+    const a = this.splashAtlases.get(key);
+    if (a === undefined) { void this.loadSplash(tex); return; }
+    if (!a) return;
+    const num = 1 + Math.floor(Math.random() * 2);
+    const frames = a.byPrefix(`note splash ${SPLASH_COLORS[n.lane]} ${num}`);
+    if (!frames.length) return;
+    const s = new FxSprite(frames[0]);
+    s.anim = new Animator();
+    s.anim.add({ name: 'splash', frames, fps: 24 + Math.floor(Math.random() * 5) - 2, loop: false, offset: [10, 10] });
+    s.anim.play('splash', true);
+    s.scaleX = s.scaleY = a.texMul;
+    s.x = strum.x - SWAG * 0.95; s.y = strum.y - SWAG;
+    s.alpha = 0.6; s.fadeDelay = Infinity; s.cam = 'hud';
+    s.update(0);
+    s.offsetX = s.offsetY = 10;
+    this.splashes.push(s);
+  }
+
+  private legacyHitHead(n: GNote, t: number, bot: boolean) {
+    n.state = 1;
+    if (n.pieces) n.hold = 1;
+    const { rating, score } = legacyRating(n.t, t);
+    Diag.lastInputDelta = t - n.t;
+    this.legacyPopUp(rating);
+    if (!bot) {
+      this.lg.score += score; this.lg.hits++;
+      this.scoreScale = 1.1; this.scoreTw = 200;
+    }
+    this.tally[rating]++; this.tally.judged++; this.tally.accSum += score / 350;
+    if (rating === 'sick') this.legacySplash(n);
+    this.lg.combo = Math.min(9999, this.lg.combo + 1);
+    if (!bot) this.legacyRecalc(); else { this.tally.combo = this.lg.combo; if (this.tally.combo > this.tally.maxCombo) this.tally.maxCombo = this.tally.combo; }
+    this.health += n.hitHealth;
+    this.legacySingPlayer(n, bot, 0.15);
+    this.lua?.call('goodNoteHit', [this.noteId(n), n.lane, n.type, false]);
+  }
+
+  private legacySingPlayer(n: GNote, bot: boolean, resetMs: number) {
+    if (!n.noAnimation) {
+      const c = n.kind === 'gf' ? this.chars.gf : this.chars.bf;
+      if (c) c.sing(n.lane, false, n.kind === 'alt' ? '-alt' : '');
+    }
+    const st = this.strums[4 + n.lane];
+    st.anim!.play('confirm', true);
+    if (bot) this.botHeld[n.lane] = this.songT + resetMs;
+    this.song.setVoice('player', true);
+  }
+
+  private legacyNoteMiss(n: GNote, isSus: boolean) {
+    this.health -= n.missHealth;
+    this.lg.misses++;
+    this.song.setVoice('player', false);
+    this.legacyRecalc();
+    if (!n.noMissAnimation) (n.kind === 'gf' ? this.chars.gf : this.chars.bf)?.sing(n.lane, true, n.kind === 'alt' ? '-alt' : '');
+    this.lua?.call('noteMiss', [this.noteId(n), n.lane, n.type, isSus]);
+  }
+
+  private legacyMissPress(lane: number) {
+    const bf = this.chars.bf;
+    if (bf?.stunned) return;
+    this.health -= 0.04;
+    const gf = this.chars.gf;
+    if (this.lg.combo > 5 && gf?.anim!.has('sad')) gf.anim!.play('sad', false);
+    this.lg.combo = 0;
+    this.lg.score -= 10;
+    this.lg.ghost++; this.lg.misses++;
+    this.legacyRecalc();
+    this.playBuffer(this.sounds.get('missnote' + (1 + Math.floor(Math.random() * 3))), 0.1 + Math.random() * 0.1);
+    bf?.sing(lane, true);
+    this.song.setVoice('player', false);
+    this.lua?.call('noteMissPress', [lane]);
+  }
+
+  /** pulsación de tecla en 0.4.2 (keyShit) */
+  private legacyPress(lane: number, t: number) {
+    let best: GNote | null = null;
+    for (let i = this.pIdx; i < this.notes.length; i++) {
+      const n = this.notes[i];
+      if (n.t > t + SAFE_ZONE) break;
+      if (!n.player || n.lane !== lane || n.state !== 0) continue;
+      if (n.t > t - SAFE_ZONE && t - n.t < (n.killAt ?? Infinity)) { best = n; break; }
+    }
+    if (best) {
+      if (best.hitCausesMiss) { best.state = 1; this.legacyNoteMiss(best, false); return; }
+      this.legacyHitHead(best, t, false);
+    } else {
+      this.strums[4 + lane].anim!.play('pressed', false);
+      if (!settings.ghostTapping) this.legacyMissPress(lane);
+    }
+  }
+
+  /** notas del oponente y del jugador en el update de 0.4.2 */
+  private legacyNotes(t: number) {
+    const notes = this.notes;
+    const bot = settings.botplay;
+    const lua = this.lua;
+    const headH = (this.skin.note[0]?.fh ?? 154) * this.skin.scale;
+    const killHead = this.killDelta(headH);
+    // ----- oponente (y piezas de sus sostenidos: cada pieza reinicia el canto, como en el original)
+    for (let i = this.oIdx; i < notes.length; i++) {
+      const n = notes[i];
+      if (n.t > t) break;
+      if (n.player) continue;
+      const sing = (isSus: boolean, last: boolean) => {
+        this.camZooming = true;
+        if (!n.noAnimation) { const who = n.kind === 'gf' ? this.chars.gf : this.chars.dad; who?.sing(n.lane, false, n.kind === 'alt' ? '-alt' : ''); }
+        this.song.setVoice('opponent', true);
+        this.strums[n.lane].anim!.play('confirm', true);
+        this.strumTimers[n.lane] = isSus && !last ? 300 : 150;
+        lua?.call('opponentNoteHit', [this.noteId(n), n.lane, n.type, isSus]);
+      };
+      if (n.state === 0) { n.state = 1; if (!n.ignoreNote && !n.hitCausesMiss) sing(false, false); }
+      if (n.pieces) while (n.oPiece! < n.pieces.length && n.pieces[n.oPiece!] <= t) { const last = n.oPiece === n.pieces.length - 1; n.oPiece!++; if (!n.ignoreNote) sing(true, last); }
+    }
+    while (this.oIdx < notes.length) {
+      const n = notes[this.oIdx];
+      if (!n.player && (n.state === 0 || (n.pieces && n.oPiece! < n.pieces.length))) break;
+      if (n.t > t) break;
+      this.oIdx++;
+    }
+    // ----- jugador
+    for (let i = this.pIdx; i < notes.length; i++) {
+      const n = notes[i];
+      if (n.t > t + SAFE_ZONE) break;
+      if (!n.player) continue;
+      if (n.state === 0) {
+        if (bot && !n.ignoreNote && !n.hitCausesMiss && n.t <= t) this.legacyHitHead(n, t, true);
+        else if (t - n.t > killHead) { n.state = 2; if (!bot && !n.ignoreNote) this.legacyNoteMiss(n, false); }
+      }
+      if (n.pieces) {
+        const active = bot || this.holdingLane[n.lane];
+        while (n.piece! < n.pieces.length) {
+          const tp = n.pieces[n.piece!];
+          const last = n.piece === n.pieces.length - 1;
+          const canHit = tp > t - SAFE_ZONE && tp < t + SAFE_ZONE * 0.5;
+          if (active && canHit && !n.ignoreNote && !n.hitCausesMiss) {
+            n.piece!++; n.hold = 1;
+            this.health += n.hitHealth;
+            this.legacySingPlayer(n, bot, last ? 150 : 300);
+            lua?.call('goodNoteHit', [this.noteId(n), n.lane, n.type, true]);
+            continue;
+          }
+          const pieceH = (last ? (this.skin.holdEnd[n.lane]?.fh ?? 70) : (this.skin.hold[n.lane]?.fh ?? 44) * (15000 / this.chart.bpm / 100) * 1.05 * this.roundedSpeed) * this.skin.scale;
+          if (t - tp > this.killDelta(pieceH)) {
+            n.piece!++;
+            if (!bot && !n.ignoreNote) { n.hold = 3; this.legacyNoteMiss(n, true); }
+            continue;
+          }
+          break;
+        }
+        if (n.piece! >= n.pieces.length) n.hold = 2;
+      }
+    }
+    while (this.pIdx < notes.length) {
+      const n = notes[this.pIdx];
+      if (n.player && (n.state === 0 || (n.pieces && n.piece! < n.pieces.length))) break;
+      if (n.t > t) break;
+      this.pIdx++;
+    }
+    if (bot) for (let l = 0; l < 4; l++) if (this.botHeld[l] >= 0 && t >= this.botHeld[l]) { this.botHeld[l] = -1; this.strums[4 + l].anim!.play('static', true); }
+  }
+
+  // ---------------- game over (GameOverSubstate de 0.4.2)
+  private legacyDie() {
+    this.song.stop();
+    this.lua?.setVar('inGameOver', true);
+    const src = this.chars.bf;
+    const dc = this.deathChar ?? src;
+    if (!dc) { this.ended = true; this.hooks.onGameOver(); return; }
+    // new Boyfriend(boyfriend.getScreenPosition()) y FlxG.camera.scroll.set()
+    const sx = src ? src.x - this.camGame.scrollX : 0, sy = src ? src.y - this.camGame.scrollY : 0;
+    dc.x = sx; dc.y = sy; dc.alpha = 1; dc.visible = true; dc.color.fill(1); dc.scrollX = dc.scrollY = 1;
+    dc.specialAnim = false;
+    dc.anim!.play('firstDeath', true); dc.update(0);
+    this.camGame.scrollX = 0; this.camGame.scrollY = 0;
+    this.camGame.shakeTime = 0; this.camGame.flashAlpha = 0;
+    const f = dc.anim!.current;
+    this.dead = { bf: dc, follow: false, target: { x: dc.x + (f?.fw ?? 0) * 0.5, y: dc.y + (f?.fh ?? 0) * 0.5 }, pos: { x: VIEW_W / 2, y: VIEW_H / 2 }, confirmAt: -1, fade: 0, loop: null, t: 0 };
+    this.playBuffer(this.sounds.get('fnf_loss_sfx'), 1);
+    this.input.releaseAll();
+  }
+
+  private updateDead(dt: number) {
+    const d = this.dead!;
+    d.t += dt;
+    this.lua?.call('onUpdate', [dt / 1000]);
+    const bf = d.bf;
+    bf.update(dt);
+    const an = bf.anim!;
+    if (an.name === 'firstDeath') {
+      if (an.frame >= 12 && !d.follow) d.follow = true;
+      if (an.finished) {
+        d.loop = this.playBuffer(this.music.get('gameOver'), 1, true);
+        if (an.has('deathLoop')) an.play('deathLoop', true);
+      }
+    }
+    if (d.follow) {
+      const k = Math.min(1, (dt / 1000) * 0.6);
+      d.pos.x += (d.target.x - d.pos.x) * k; d.pos.y += (d.target.y - d.pos.y) * k;
+      this.camGame.scrollX = d.pos.x - VIEW_W / 2; this.camGame.scrollY = d.pos.y - VIEW_H / 2;
+    }
+    if (d.confirmAt >= 0) {
+      const since = d.t - d.confirmAt;
+      if (since > 700) d.fade = Math.min(1, (since - 700) / 2000);
+      if (since > 2700) { this.dead = null; this.restart(); return; }
+    }
+    this.lua?.call('onUpdatePost', [dt / 1000]);
+  }
+
+  private deathConfirm() {
+    const d = this.dead;
+    if (!d || d.confirmAt >= 0) return;
+    d.confirmAt = d.t;
+    if (d.bf.anim!.has('deathConfirm')) d.bf.anim!.play('deathConfirm', true);
+    try { d.loop?.stop(); } catch { /* ya parado */ }
+    d.loop = null;
+    this.playBuffer(this.music.get('gameOverEnd'), 1);
+    this.lua?.call('onGameOverConfirm', [true]);
+  }
+
+  private deathExit() {
+    const d = this.dead;
+    if (!d) return;
+    try { d.loop?.stop(); } catch { /* ya parado */ }
+    this.dead = null;
+    this.ended = true;
+    this.lua?.call('onGameOverConfirm', [false]);
+    this.hooks.onGameOver();
+  }
+
+  // ---------------- HUD de 0.4.2 (dibujado en el lienzo)
+  private legacyText(key: string, text: string, x: number, y: number, width: number, size: number, border: number, align = 'center'): LText {
+    let t = this.legacyTexts.get(key);
+    if (!t) {
+      const s = new Sprite(); s.cam = 'hud';
+      t = { tag: key, s, text, width, x, y, size, color: '#ffffff', font: 'vcr', align, border, borderColor: '#000000', dirty: true, measured: 0, added: false };
+      this.legacyTexts.set(key, t);
+    }
+    if (t.text !== text || t.x !== x || t.y !== y) { t.text = text; t.x = x; t.y = y; t.dirty = true; }
+    this.renderText(t);
+    return t;
+  }
+
+  /** dibuja un sprite escalado alrededor de su centro (FlxText.scale) */
+  private drawScaledCenter(r: Renderer, s: Sprite, k: number, px: number) {
+    const f = s.frame; if (!f) return;
+    const ox = s.x, oy = s.y, sx = s.scaleX, sy = s.scaleY;
+    s.x = ox + (f.fw * sx * (1 - k)) / 2; s.y = oy + (f.fh * sy * (1 - k)) / 2; s.scaleX = sx * k; s.scaleY = sy * k;
+    drawSprite(r, s, this.camHud, px);
+    s.x = ox; s.y = oy; s.scaleX = sx; s.scaleY = sy;
+  }
+
+  private renderLegacyTimeBar(r: Renderer, px: number) {
+    const tb = this.hud.timeBar, tt = this.hud.timeTxt;
+    if (!this.started || this.songT < 0 || this.timeAlpha <= 0) return;
+    const a = this.timeAlpha * this.camHud.alpha;
+    const txtY = settings.downscroll ? VIEW_H - 45 : 20;
+    const x = 42 + VIEW_W / 2 - 248;
+    const bgImg = this.modImages.get('timeBar');
+    const bw = bgImg ? bgImg.frames[0].fw * bgImg.texMul : 400, bh = bgImg ? bgImg.frames[0].fh * bgImg.texMul : 19;
+    const by = txtY + 37 / 4;
+    if (tb.visible) {
+      if (bgImg) { const s = this.tmpSpr; s.frame = bgImg.frames[0]; s.scaleX = s.scaleY = bgImg.texMul; s.x = x - 0; s.y = by; s.alpha = a * tb.alpha; s.angle = 0; s.flipX = false; s.color.fill(0); drawSprite(r, s, this.camHud, px); s.color.fill(1); }
+      else drawRect(r, x, by, bw, bh, BLACK, a * tb.alpha, px);
+      const p = Math.max(0, Math.min(1, this.songT / Math.max(1, this.song.duration)));
+      drawRect(r, x + 4, by + 4, bw - 8, bh - 8, BLACK, a * tb.alpha, px);
+      drawRect(r, x + 4, by + 4, (bw - 8) * p, bh - 8, WHITE, a * tb.alpha, px);
+    }
+    if (tt.visible) {
+      const left = Math.max(0, Math.floor((this.song.duration - Math.max(0, this.songT)) / 1000));
+      const t = this.legacyText('time', `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, x, txtY, 400, 32, 2);
+      t.s.alpha = a * tt.alpha;
+      drawSprite(r, t.s, this.camHud, px);
+    }
+  }
+
+  private renderLegacyHealth(r: Renderer, px: number) {
+    const hb = this.hud.healthBar, bg = this.hud.healthBarBG;
+    const img = this.modImages.get('healthBar');
+    const bw = img ? img.frames[0].fw * img.texMul : 601, bh = img ? img.frames[0].fh * img.texMul : 19;
+    const bx = (VIEW_W - bw) / 2;
+    const by = settings.downscroll ? 0.11 * VIEW_H : 0.89 * VIEW_H;
+    const a = this.camHud.alpha;
+    if (bg.visible) {
+      if (img) { const s = this.tmpSpr; s.frame = img.frames[0]; s.scaleX = s.scaleY = img.texMul; s.x = bx; s.y = by; s.alpha = a * bg.alpha; s.angle = 0; s.flipX = false; s.color.fill(1); drawSprite(r, s, this.camHud, px); }
+      else drawRect(r, bx, by, bw, bh, BLACK, a * bg.alpha, px);
+    }
+    const barX = bx + 4, barY = by + 4, barW = bw - 8, barH = bh - 8;
+    const pct = Math.max(0, Math.min(1, this.health / 2));
+    const split = barW * (1 - pct);
+    if (hb.visible) {
+      drawRect(r, barX, barY, split, barH, this.healthColors[0], hb.alpha * a, px);
+      drawRect(r, barX + split, barY, barW - split, barH, this.healthColors[1], hb.alpha * a, px);
+    }
+    const [p1, p2] = this.icons;
+    if (p1 && p2) {
+      p1.frame = this.iconFrames[0][pct * 100 < 20 ? 1 : 0] ?? p1.frame;
+      p2.frame = this.iconFrames[1][pct * 100 > 80 ? 1 : 0] ?? p2.frame;
+      // iconP1.x = barra + ancho·(1 − %) − 26 ; iconP2.x = … − (iconP2.width − 26) ; y = healthBar.y − 75
+      p1.x = barX + split - 26;
+      p2.x = barX + split - ((p2.frame?.fw ?? 150) * p2.scaleX - 26);
+      p1.y = p2.y = barY - 75;
+      drawSprite(r, p1, this.camHud, px);
+      drawSprite(r, p2, this.camHud, px);
+    }
+    const st = this.hud.scoreTxt;
+    if (st.visible) {
+      const t = this.legacyText('score', scoreText(this.lg), 0, by + 36, VIEW_W, 20, 1.25);
+      t.s.alpha = a * st.alpha;
+      this.drawScaledCenter(r, t.s, this.scoreScale, px);
+    }
+    if (settings.botplay) {
+      const tby = (settings.downscroll ? VIEW_H - 45 : 20) + 37 / 4;
+      const t = this.legacyText('bot', 'BOTPLAY', 400, settings.downscroll ? tby - 78 : tby + 55, VIEW_W - 800, 32, 1.25);
+      t.s.alpha = a * Math.max(0, 1 - Math.sin((Math.PI * this.botSine) / 180));
+      drawSprite(r, t.s, this.camHud, px);
+    }
+  }
+
+  /** sostenidos de 0.4.2: piezas que se recortan en el receptor solo mientras se golpean */
+  private renderLegacyTail(r: Renderer, px: number, n: GNote, skin: NoteSkin, strum: Sprite, b: { w: number; h: number }, alpha: number) {
+    const P = n.pieces!;
+    const t = this.songT;
+    const pxPerMs = 0.45 * this.speed;
+    const dir = settings.downscroll ? -1 : 1;
+    const strumCY = strum.y + b.h / 2;
+    const endT = n.t + n.len;
+    let fromT: number;
+    let dim = false;
+    if (!n.player) {
+      if (n.oPiece! >= P.length && t > endT) return;
+      fromT = Math.max(n.t, t);
+    } else {
+      const active = settings.botplay || this.holdingLane[n.lane];
+      const hitSome = n.state === 1 || n.piece! > 0;
+      if (n.piece! >= P.length && (t > endT || !active)) return;
+      if (hitSome && active) fromT = Math.max(t, n.t);
+      else fromT = n.piece! > 0 ? P[n.piece! - 1] : n.t;
+      const next = P[Math.min(n.piece!, P.length - 1)];
+      dim = t - next > SAFE_ZONE;
+    }
+    const startCY = strumCY + dir * (fromT - t) * pxPerMs;
+    const endCY = strumCY + dir * (endT - t) * pxPerMs;
+    const len = (endCY - startCY) * dir;
+    const piece = skin.hold[n.lane], end = skin.holdEnd[n.lane];
+    if (len <= 0 || !piece || !end) return;
+    const sc = skin.scale;
+    const ns = this.noteSpr;
+    const w = piece.fw * sc;
+    const endH = Math.min(len, end.fh * sc);
+    const bodyLen = len - endH;
+    ns.alpha = (dim ? 0.3 : 0.6) * alpha; ns.flipX = false; ns.angle = 0; ns.color.fill(1);
+    ns.x = strum.x + b.w / 2 + n.offsetX - w / 2; ns.scaleX = sc;
+    if (bodyLen > 0) { ns.frame = piece; ns.scaleY = bodyLen / piece.fh; ns.y = dir === 1 ? startCY : startCY - bodyLen; drawSprite(r, ns, this.camHud, px); }
+    ns.frame = end;
+    if (dir === 1) { ns.scaleY = endH / end.fh; ns.y = startCY + bodyLen; } else { ns.scaleY = -endH / end.fh; ns.y = startCY - bodyLen; }
+    drawSprite(r, ns, this.camHud, px);
+  }
+
+  /** update específico de 0.4.2 tras la lógica común */
+  private legacyFrame(dt: number) {
+    const sec = dt / 1000;
+    // receptores: aparecen con tween (y −10 → y, alfa 0 → 1, circOut 1 s, retraso 0.5 + 0.2·i)
+    if (!this.introDone) {
+      const el = this.songT - this.introAt;
+      let all = true;
+      for (let i = 0; i < 8; i++) {
+        const lane = i % 4;
+        const p = Math.max(0, Math.min(1, (el - (500 + 200 * lane)) / 1000));
+        if (p < 1) all = false;
+        const e = Math.sqrt(1 - (p - 1) * (p - 1));
+        this.strums[i].alpha = e;
+        this.strums[i].y = this.strumBase[i].y - 10 + 10 * e;
+      }
+      if (all) this.introDone = true;
+    }
+    // iconos: setGraphicSize(lerp(150, width, 1 − elapsed·30))
+    const k = Math.max(0, Math.min(1, 1 - sec * 30));
+    for (const ic of this.icons) { const fw = ic.frame?.fw ?? 150; const rest = fw * ic.base, w = fw * ic.scaleX; ic.scaleX = ic.scaleY = (rest + (w - rest) * k) / fw; }
+    if (this.scoreTw > 0) { this.scoreTw = Math.max(0, this.scoreTw - dt); this.scoreScale = 1 + 0.1 * (this.scoreTw / 200); }
+    if (settings.botplay) this.botSine += 180 * sec;
+    if (this.songT >= 0 && this.timeAlpha < 1) { const p = Math.min(1, this.songT / 500); this.timeAlpha = Math.sqrt(1 - (p - 1) * (p - 1)); }
+    for (const s of this.fx) s.step(dt);
+    this.fx = this.fx.filter((s) => !s.dead);
+    for (const s of this.cdFx) s.step(dt);
+    this.cdFx = this.cdFx.filter((s) => !s.dead);
+    for (const s of this.splashes) s.update(dt);
+    this.splashes = this.splashes.filter((s) => !s.anim!.finished);
+  }
+
   // ================================================================ control
   start() {
     const crochet = 60000 / this.bpmAt(0);
-    const lead = this.skipCountdown ? 0.15 : 0.25 + (4 * crochet) / 1000;
+    // 0.4.2: startCountdown pone songPosition = −crochet·5 y los ticks llegan cada crochet
+    const lead = this.legacy ? (5 * crochet) / 1000 : this.skipCountdown ? 0.15 : 0.25 + (4 * crochet) / 1000;
+    if (this.legacy) {
+      this.lua?.call('onStartCountdown');
+      this.introAt = -5 * crochet; this.introDone = false;
+      for (let i = 0; i < 8; i++) { this.strums[i].alpha = 0; this.strums[i].y = this.strumBase[i].y - 10; }
+      this.lua?.setVar('startedCountdown', true);
+      for (let i = 0; i < 4; i++) {
+        this.lua?.setVar('defaultPlayerStrumX' + i, this.strumBase[4 + i].x); this.lua?.setVar('defaultPlayerStrumY' + i, this.strumBase[4 + i].y);
+        this.lua?.setVar('defaultOpponentStrumX' + i, this.strumBase[i].x); this.lua?.setVar('defaultOpponentStrumY' + i, this.strumBase[i].y);
+      }
+    }
     const startCtx = this.audio.ctx.currentTime + lead;
     this.song.start(startCtx);
     this.conductor.userOffsetMs = settings.offsetMs;
@@ -570,6 +1208,7 @@ export class PlayState implements Scene, PsychHost {
     this.started = true; this.paused = false; this.ended = false;
     this.songStartedCalled = false; this.lastTick = -99;
     this.sandbox?.call('onCreate');
+    if (this.legacy) return;
     this.lua?.setVar('startedCountdown', true);
     this.lua?.call('onCountdownStarted');
   }
@@ -631,6 +1270,17 @@ export class PlayState implements Scene, PsychHost {
     this.botHeld.fill(-1);
     this.hudDirty = true;
     for (const s of this.strums) s.anim!.play('static', true);
+    if (this.legacy) {
+      this.lg = newLegacyScore(); this.fx = []; this.cdFx = []; this.splashes = [];
+      this.scoreScale = 1; this.scoreTw = 0; this.timeAlpha = 0; this.strumTimers.fill(0);
+      this.setupLegacyNotes();
+      this.dead = null;
+      this.camGame.flashAlpha = 0;
+      const bf = this.chars.bf; if (bf) { bf.stunned = false; bf.danceNow(true); }
+      this.lua?.setVar('inGameOver', false);
+      this.legacyCamInit();
+      this.applyCam();
+    }
     if (this.paused) { this.paused = false; void this.audio.ctx.resume(); }
     this.start();
   }
@@ -672,6 +1322,11 @@ export class PlayState implements Scene, PsychHost {
     const t = this.conductor.songTimeAt(ts, this.song.startCtx);
     const strum = this.strums[4 + lane];
     this.holdingLane[lane] = down;
+    if (this.legacy) {
+      if (down) this.legacyPress(lane, t);
+      else strum.anim!.play('static', false);
+      return;
+    }
     if (down) {
       const i = this.findHit(lane, t);
       if (i >= 0) this.hitNote(this.notes[i], t);
@@ -795,10 +1450,20 @@ export class PlayState implements Scene, PsychHost {
   // ================================================================ bucle
   update(now: number, dt: number) {
     this.syncScrollLayout();
+    if (this.dead) { this.updateDead(dt); return; }
     if (!this.started || this.paused || this.ended) return;
     this.conductor.sync();
     const t = this.conductor.songTimeAt(now, this.song.startCtx);
     this.songT = t;
+    // gancho de pruebas: congela la partida en un instante exacto para hacer capturas (tools/e2e)
+    const fz = (globalThis as { __funkadeFreezeAt?: number }).__funkadeFreezeAt;
+    if (typeof fz === 'number' && t >= fz) {
+      (globalThis as { __funkadeFreezeAt?: number }).__funkadeFreezeAt = undefined;
+      this.paused = true;
+      void this.audio.ctx.suspend();
+      Object.assign(globalThis, { __funkadeFrozen: t, __funkadeResume: () => { Object.assign(globalThis, { __funkadeFrozen: undefined }); void this.resume(); } });
+      return;
+    }
     this.stepMs = 15000 / this.bpmAt(t);
     const lua = this.lua;
 
@@ -814,6 +1479,14 @@ export class PlayState implements Scene, PsychHost {
     if (step !== this.curStepI) {
       for (let s = Math.max(this.curStepI + 1, step - 4); s <= step; s++) {
         this.curStepI = s;
+        if (this.legacy) {
+          // MusicBeatState de 0.4.2: stepHit solo con curStep > 0; beatHit cada 4 pasos; luego onStepHit
+          if (s > 0) {
+            if (s % 4 === 0) this.legacyBeatHit(s / 4, t);
+            if (lua) { lua.setVar('curStep', s); lua.call('onStepHit'); }
+          }
+          continue;
+        }
         if (lua) { lua.setVar('curStep', s); lua.setVar('curDecStep', beatF * 4); }
         if (s % 4 === 0) this.beatHit(Math.floor(s / 4));
         this.sandbox?.call('onStepHit', s);
@@ -822,7 +1495,10 @@ export class PlayState implements Scene, PsychHost {
       }
       this.curStepI = step;
     }
-    this.countdownUpdate(beatF);
+    if (this.legacy) {
+      const tick = Math.floor(beatF) + 4;
+      if (tick !== this.lastTick && tick >= 0 && tick <= 4) { this.lastTick = tick; this.legacyCountdownTick(tick); }
+    } else this.countdownUpdate(beatF);
     if (t >= 0 && !this.songStartedCalled) { this.songStartedCalled = true; lua?.call('onSongStart'); }
 
     while (this.evIdx < this.chart.events.length && this.chart.events[this.evIdx].t <= t) this.applyEvent(this.chart.events[this.evIdx++]);
@@ -836,9 +1512,14 @@ export class PlayState implements Scene, PsychHost {
       if (n.t - t > horizon) break;
       if (n.state !== 0 && n.hold !== 1) continue;
       this.spawned.push(n);
-      if (!n.spawned) { n.spawned = true; lua?.call('onSpawnNote', [this.spawned.length - 1, n.lane, n.type, false, n.t]); }
+      if (!n.spawned) { n.spawned = true; if (!this.legacy) lua?.call('onSpawnNote', [this.spawned.length - 1, n.lane, n.type, false, n.t]); }
     }
 
+    const bot = settings.botplay;
+    if (this.legacy) {
+      this.legacyNotes(t);
+      for (let i = 0; i < 4; i++) if (this.strumTimers[i] > 0) { this.strumTimers[i] -= dt; if (this.strumTimers[i] <= 0) this.strums[i].anim!.play('static', true); }
+    } else {
     // notas del oponente
     for (let i = this.oIdx; i < notes.length; i++) {
       const n = notes[i];
@@ -867,7 +1548,6 @@ export class PlayState implements Scene, PsychHost {
     }
 
     // jugador: bot, sostenidos y fallos
-    const bot = settings.botplay;
     for (let i = this.pIdx; i < notes.length; i++) {
       const n = notes[i];
       if (n.t > t + HIT_WINDOW) break;
@@ -900,10 +1580,13 @@ export class PlayState implements Scene, PsychHost {
       this.pIdx++;
     }
     if (bot) for (let l = 0; l < 4; l++) if (this.botHeld[l] >= 0 && t >= this.botHeld[l]) { this.botHeld[l] = -1; this.strums[4 + l].anim!.play('static', true); }
+    }
 
-    this.health = Math.max(0, Math.min(2, this.health));
+    if (this.legacy) this.health = Math.min(2, this.health);
+    else this.health = Math.max(0, Math.min(2, this.health));
     if (this.health <= 0 && !bot) {
-      if (lua && lua.call('onGameOver') === FUNCTION_STOP) this.health = 0.001;
+      if (lua && lua.call('onGameOver') === FUNCTION_STOP) this.health = this.legacy ? Math.max(this.health, 0.001) : 0.001;
+      else if (this.legacy) { this.legacyDie(); return; }
       else { this.gameOver(); return; }
     }
 
@@ -912,7 +1595,7 @@ export class PlayState implements Scene, PsychHost {
     for (const s of this.hudList) s.update(dt);
     for (const s of this.otherList) s.update(dt);
     const holdAny = this.holdingLane.some(Boolean) || (bot && this.botHeld.some((v) => v >= 0));
-    for (const slot of ['gf', 'dad', 'bf'] as CharSlot[]) this.chars[slot]?.updateHold(dt, this.stepMs, slot === 'bf' && holdAny);
+    for (const slot of ['gf', 'dad', 'bf'] as CharSlot[]) this.chars[slot]?.updateHold(dt, this.stepMs, slot === 'bf' && holdAny, this.legacy);
     for (const s of this.strums) s.update(dt);
     this.tweens.update(dt);
     this.speed = (settings.scrollSpeed > 0 ? settings.scrollSpeed : this.chart.scrollSpeed) * this.speedObj.v;
@@ -922,7 +1605,7 @@ export class PlayState implements Scene, PsychHost {
     const k = Math.min(1, (dt / 1000) * 2.4 * this.cameraSpeed);
     this.camPos.x += (this.camTarget.x - this.camPos.x) * k;
     this.camPos.y += (this.camTarget.y - this.camPos.y) * k;
-    const zk = Math.exp((-dt / 1000) * 3.125);
+    const zk = this.legacy ? Math.max(0, Math.min(1, 1 - (dt / 1000) * 3.125)) : Math.exp((-dt / 1000) * 3.125);
     if (this.camZooming) {
       this.camGame.zoom = this.defaultZoom + (this.camGame.zoom - this.defaultZoom) * zk;
       this.camHud.zoom = this.hudDefaultZoom + (this.camHud.zoom - this.hudDefaultZoom) * zk;
@@ -931,12 +1614,15 @@ export class PlayState implements Scene, PsychHost {
     this.camGame.update(dt); this.camHud.update(dt); this.camOther.update(dt);
 
     // iconos: rebote como en Psych 0.7
-    const ik = Math.exp((-dt / 1000) * 9);
-    for (const ic of this.icons) ic.scaleX = ic.scaleY = ic.base + (ic.scaleX - ic.base) * ik;
+    if (this.legacy) this.legacyFrame(dt);
+    else {
+      const ik = Math.exp((-dt / 1000) * 9);
+      for (const ic of this.icons) ic.scaleX = ic.scaleY = ic.base + (ic.scaleX - ic.base) * ik;
+    }
 
     for (const p of this.popups) if (p.life > 0) { p.life -= dt; p.s.y += p.vy * dt; p.vy += 0.0009 * dt; p.s.alpha = Math.min(1, p.life / 250); }
 
-    if (this.hudDirty) {
+    if (this.hudDirty && !this.legacy) {
       this.hudDirty = false;
       const tl = this.tally;
       this.hooks.onHud(`Puntos: ${tl.score.toLocaleString('es')} | Fallos: ${tl.miss} | Precisión: ${accuracy(tl).toFixed(2)}% - ${grade(tl)}${settings.botplay ? ' | BOT' : ''}`);
@@ -997,6 +1683,11 @@ export class PlayState implements Scene, PsychHost {
   }
 
   private computeCamTarget() {
+    if (this.legacy) {
+      // 0.4.2: camFollow solo cambia con «Camera Follow Pos» o al mover la cámara en cada beat (moveCameraSection)
+      if (this.forcedCam) { this.camTarget.x = this.forcedCam.x; this.camTarget.y = this.forcedCam.y; }
+      return;
+    }
     if (this.forcedCam) { this.camTarget.x = this.forcedCam.x; this.camTarget.y = this.forcedCam.y; return; }
     if (this.camFollowOverride) { this.camTarget.x = this.camFollowOverride.x; this.camTarget.y = this.camFollowOverride.y; return; }
     if (this.focus === 'none') return;
@@ -1162,7 +1853,8 @@ export class PlayState implements Scene, PsychHost {
     this.props.delete(tag);
     const s = new LSprite();
     s.tag = tag; s.name = tag; s.x = x; s.y = y;
-    if (old) { s.added = old.added; s.z = old.z; s.cam = old.cam; }
+    // Psych (resetSpriteTag): un sprite con la misma etiqueta destruye el anterior; el nuevo no está añadido
+    if (old) { old.added = false; for (const k of [tag + '#d']) this.tweens.cancel(k); }
     this.luaSprites.set(tag, s);
     if (image && this.files().length && !this.hasFile(`images/${image}.png`)) image = ''; // Psych: imagen inexistente → sprite vacío
     if (image) {
@@ -1454,7 +2146,7 @@ export class PlayState implements Scene, PsychHost {
   get spawnedList() { return this.spawned; }
   get hudFlags() { return this.hud; }
   charOf(slot: CharSlot) { return this.chars[slot]; }
-  markHud() { this.hooks.onHudVisible?.(this.hud.scoreTxt.visible && this.camHud.visible, this.hud.scoreTxt.alpha * this.camHud.alpha); }
+  markHud() { if (this.legacy) { this.hooks.onHudVisible?.(false, 0); return; } this.hooks.onHudVisible?.(this.hud.scoreTxt.visible && this.camHud.visible, this.hud.scoreTxt.alpha * this.camHud.alpha); }
 
   // ================================================================ scripts JS (sandbox)
   private obj(name: string): Record<string, any> | null {
@@ -1574,6 +2266,11 @@ export class PlayState implements Scene, PsychHost {
     this.ended = true;
     this.song.stop();
     this.sandbox?.call('onSongEnd');
+    if (this.legacy) {
+      const acc = Number.isNaN(this.lg.pct) ? 0 : this.lg.pct * 100;
+      this.hooks.onEnd({ tally: { ...this.tally }, accuracy: acc, grade: this.lg.name, songName: this.chart.songName, diff: this.diff, bot: settings.botplay });
+      return;
+    }
     this.hooks.onEnd({ tally: { ...this.tally }, accuracy: accuracy(this.tally), grade: grade(this.tally), songName: this.chart.songName, diff: this.diff, bot: settings.botplay });
   }
 
@@ -1591,8 +2288,31 @@ export class PlayState implements Scene, PsychHost {
     if (!this.loaded) { r.end(); return; }
     for (const t of this.luaTexts.values()) if (t.dirty) this.renderText(t);
     const cg = this.camGame, ch = this.camHud, co = this.camOther;
+    if (this.dead) {
+      // GameOverSubstate: solo el personaje de la muerte sobre negro, con la cámara de juego
+      drawSprite(r, this.dead.bf, cg, px);
+      if (this.dead.fade > 0) drawRect(r, 0, 0, VIEW_W, VIEW_H, BLACK, this.dead.fade, px);
+      r.end();
+      return;
+    }
     for (const s of this.world) drawSprite(r, s, cg, px);
+    if (this.legacy) { for (const s of this.cdFx) drawSprite(r, s, cg, px); for (const s of this.fx) drawSprite(r, s, cg, px); }
     if (cg.flashAlpha > 0) drawRect(r, 0, 0, VIEW_W, VIEW_H, cg.flashColor, cg.flashAlpha, px);
+    if (this.legacy) {
+      if (ch.visible && ch.alpha > 0.001) {
+        this.renderLegacyTimeBar(r, px);
+        this.renderStrums(r, px);
+        for (const s of this.splashes) drawSprite(r, s, ch, px);
+        this.renderNotes(r, px);
+        this.renderLegacyHealth(r, px);
+        for (const s of this.hudList) drawSprite(r, s, ch, px);
+      }
+      if (ch.flashAlpha > 0) drawRect(r, 0, 0, VIEW_W, VIEW_H, ch.flashColor, ch.flashAlpha, px);
+      for (const s of this.otherList) drawSprite(r, s, co, px);
+      if (co.flashAlpha > 0) drawRect(r, 0, 0, VIEW_W, VIEW_H, co.flashColor, co.flashAlpha, px);
+      r.end();
+      return;
+    }
 
     if (ch.visible && ch.alpha > 0.001) {
       this.renderHealthBar(r, px);
@@ -1674,6 +2394,7 @@ export class PlayState implements Scene, PsychHost {
       const bw = b.w * (s.scaleX / this.skin.scale), bh = b.h * (s.scaleY / this.skin.scale);
       ts.frame = f; ts.scaleX = s.scaleX; ts.scaleY = s.scaleY; ts.alpha = s.alpha; ts.angle = s.angle; ts.flipX = false; ts.color.fill(1);
       ts.x = s.x + (bw - fw) / 2; ts.y = s.y + (bh - fh) / 2;
+      if (this.legacy && s.anim?.name === 'confirm') { ts.x += CONFIRM_SHIFT; ts.y += CONFIRM_SHIFT; }
       drawSprite(r, ts, this.camHud, px);
     }
   }
@@ -1698,7 +2419,7 @@ export class PlayState implements Scene, PsychHost {
     for (let i = start; i < this.notes.length; i++) {
       const n = this.notes[i];
       if (n.t - t > horizon) break;
-      if (!n.visible || (n.state === 2 && n.len === 0)) continue;
+      if (!n.visible || (n.state === 2 && n.len === 0 && !this.legacy)) continue;
       const si = (n.player ? 4 : 0) + n.lane;
       const strum = this.strums[si];
       if (!strum.visible) continue;
@@ -1710,6 +2431,18 @@ export class PlayState implements Scene, PsychHost {
       const hit = n.state === 1;
       const alpha = n.alpha * n.multAlpha * strum.alpha;
       if (alpha <= 0.001) continue;
+      if (this.legacy) {
+        if (n.pieces && skin) this.renderLegacyTail(r, px, n, skin, strum, b, alpha);
+        if (n.state !== 0) continue;
+        const f = skin?.note[n.lane] ?? this.skin.note[n.lane];
+        if (!f) continue;
+        const fsc = skin?.note[n.lane] ? sc : this.skin.scale;
+        // Note.update: si llega tarde (tooLate) su alfa baja a 0.3
+        ns.frame = f; ns.scaleX = ns.scaleY = fsc; ns.alpha = t - n.t > SAFE_ZONE ? Math.min(alpha, 0.3) : alpha; ns.flipX = false; ns.angle = strum.angle + n.angle; ns.color.fill(1);
+        ns.x = centerX - (f.fw * fsc) / 2; ns.y = headCY - (f.fh * fsc) / 2;
+        drawSprite(r, ns, cam, px);
+        continue;
+      }
       // sostenido
       if (n.len > 0 && n.hold !== 2 && !(hit && n.hold === 0 && n.player) && skin) {
         const endCY = strumCY + dir * (n.t + n.len - t) * pxPerMs;
@@ -1756,6 +2489,7 @@ export class PlayState implements Scene, PsychHost {
       luaSprites: [...this.luaSprites.values()].filter((s) => s.added).map((s) => ({ tag: s.tag, visible: s.visible, alpha: +s.alpha.toFixed(2), cam: s.cam, z: s.z })),
       chars: Object.fromEntries((['bf', 'dad', 'gf'] as CharSlot[]).map((k) => [k, this.chars[k] ? { name: this.chars[k]!.name, alpha: this.chars[k]!.alpha, visible: this.chars[k]!.visible, anim: this.chars[k]!.anim?.name, z: this.chars[k]!.z } : null])),
       camHud: { visible: this.camHud.visible, alpha: this.camHud.alpha },
+      engine: this.mod.manifest.engine ?? null, dead: this.dead ? { anim: this.dead.bf.anim?.name, t: this.dead.t } : null, legacyScore: this.legacy ? { ...this.lg } : null,
       warnings: this.warnings,
       skin: this.skin?.atlas.tex.label,
     };
@@ -1959,6 +2693,8 @@ function strumProxy(ps: PlayState, i: number): any {
         case 'x': s.x = n; return; case 'y': s.y = n; return; case 'alpha': s.alpha = n; return; case 'angle': s.angle = n; return; case 'visible': s.visible = !!v; return;
         case 'scale.x': s.scaleX = n * (ps.skin.scale / 0.7); return; case 'scale.y': s.scaleY = n * (ps.skin.scale / 0.7); return;
       }
+      // StrumNote de Psych 0.4 no tiene más campos: Reflect.setProperty lanza «Invalid field» y corta el script
+      if (ps.legacy) throw new LuaError('Invalid field:' + path);
     },
   };
 }

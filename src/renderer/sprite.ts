@@ -136,6 +136,15 @@ export function drawSprite(r: Renderer, s: Sprite, cam: Camera, px: number) {
   const oy = (wy - hh) * z + hh * px + (cam.shakeY + cam.y) * px;
   x0 = x0 * z + ox; y0 = y0 * z + oy; x1 = x1 * z + ox; y1 = y1 * z + oy;
   x2 = x2 * z + ox; y2 = y2 * z + oy; x3 = x3 * z + ox; y3 = y3 * z + oy;
+  if (cam.angle) {
+    // FlxCamera.angle: gira toda la vista alrededor del centro de la pantalla
+    const rad = (cam.angle * Math.PI) / 180, c = Math.cos(rad), sn = Math.sin(rad);
+    const cx = hw * px, cy = hh * px;
+    const rx = (x: number, y: number) => cx + (x - cx) * c - (y - cy) * sn;
+    const ry = (x: number, y: number) => cy + (x - cx) * sn + (y - cy) * c;
+    const a0 = rx(x0, y0), b0 = ry(x0, y0), a1 = rx(x1, y1), b1 = ry(x1, y1), a2 = rx(x2, y2), b2 = ry(x2, y2), a3 = rx(x3, y3), b3 = ry(x3, y3);
+    x0 = a0; y0 = b0; x1 = a1; y1 = b1; x2 = a2; y2 = b2; x3 = a3; y3 = b3;
+  }
   // descarte de lo que queda fuera de pantalla
   const W = r.width, H = r.height;
   if (Math.max(x0, x1, x2, x3) < 0 || Math.min(x0, x1, x2, x3) > W || Math.max(y0, y1, y2, y3) < 0 || Math.min(y0, y1, y2, y3) > H) return;

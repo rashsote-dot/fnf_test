@@ -95,7 +95,8 @@ try {
   await page.goto(URL);
   await page.waitForSelector('.card');
   const cards = await page.$$eval('.card h3', (e) => e.map((x) => x.textContent));
-  check('Catálogo muestra los 5 mods', cards.length === 5, cards.join(', '));
+  const expected = await page.evaluate(async () => (await (await fetch('mods/catalog.json')).json()).mods.length);
+  check(`Catálogo muestra los ${expected} mods`, cards.length === expected, cards.join(', '));
   check('Los mods de demostración se eliminaron', !cards.some((c) => /Demo Base|Circuito|Noche Espectral/i.test(c)));
   await page.fill('#search', 'garcello');
   check('Buscador filtra', (await page.$$('.card')).length === 1);
@@ -109,8 +110,14 @@ try {
       ['vs-garcello', 'headache', 'normal', { bot: false, keyboard: true }],
       ['aura-funkin', 'aura-battle', 'aura', { bot: true }],
       ['nocturnal-protocol-fan-recreation', 'nocturnal-protocol', 'hard', { bot: true }],
-      ['bite-fernan-mix', 'bite', 'fernan', { bot: true }],
       ['fnf-rivals-demo', 'catfight', 'hard', { bot: true }],
+      ['vs-agoti', 'parasite', 'hard', { bot: true }],
+      ['vs-fernan', 'bite', 'fernan', { bot: true }],
+      ['vs-kapi-arcade-showdown', 'wocky', 'hard', { bot: true }],
+      ['vs-kapi-arcade-showdown', 'beathoven', 'hard', { bot: true }],
+      ['vs-kapi-arcade-showdown', 'hairball', 'hard', { bot: true }],
+      ['vs-kapi-arcade-showdown', 'nyaw', 'hard', { bot: true }],
+      ['vs-kapi-arcade-showdown', 'flatzone', 'hard', { bot: false, keyboard: true }],
     ];
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
     for (const [mod, song, diff, opts] of cases) {

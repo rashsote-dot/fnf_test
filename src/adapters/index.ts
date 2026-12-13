@@ -13,7 +13,7 @@ export interface FormatAdapter {
   format: ModFormat;
   label: string;
   chartFiles(song: string, diff: string): FileReq[];
-  parseChart(files: Record<string, Json | null>, song: string, diff: string): InternalChart;
+  parseChart(files: Record<string, Json | null>, song: string, diff: string, engine?: string): InternalChart;
   audio(song: string, chart: InternalChart): { inst: string; voices: VoiceReq[] };
   characterFile(id: string): string;
   parseCharacter(json: Json, id: string, isPlayer: boolean): InternalCharacter;
@@ -48,7 +48,7 @@ const psych: FormatAdapter = {
     const p = psychChartPaths(s, d);
     return [{ key: 'chart', path: p.chart }, { key: 'events', path: p.events, optional: true }];
   },
-  parseChart: (f) => parsePsychChart(f.chart, f.events),
+  parseChart: (f, _s, _d, engine) => parsePsychChart(f.chart, f.events, engine),
   audio: (s, c) => ({
     inst: `songs/${s}/Inst`,
     voices: [

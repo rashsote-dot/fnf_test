@@ -44,6 +44,8 @@ export interface InternalChart {
   stage?: string;
   /** skin de notas que pide el chart (Psych: arrowSkin) */
   arrowSkin?: string;
+  /** textura de salpicaduras de nota que pide el chart (Psych: splashSkin) */
+  splashSkin?: string;
   /** avisos de compatibilidad detectados durante la conversión */
   warnings: string[];
 }
@@ -139,6 +141,8 @@ export interface ModManifest {
   fonts?: string[];
   /** escala aplicada al reempaquetar cada imagen ('images/ruta' → 0.72): el motor la compensa */
   textureScale?: Record<string, number>;
+  /** motor del ejecutable original ('psych-0.4.2'…): el juego imita su comportamiento exacto */
+  engine?: string;
   compatibility?: 'full' | 'partial' | 'songs-only';
   compatNotes?: string[];
   files?: string[];

@@ -86,25 +86,50 @@ export class Character extends Sprite {
     if (this.anim!.play(name, force)) { this.specialAnim = true; this.holdTimer = 0; this.setColor('#ffffff'); }
   }
 
-  dance(beat: number) {
+  /**
+   * Baile en el beat. force=false reproduce Character.dance() de Psych, que llama a playAnim('idle') sin forzar:
+   * si la animación de reposo sigue en curso no se reinicia.
+   */
+  dance(beat: number, force = true) {
     const an = this.anim!;
     if (this.specialAnim && !an.finished) return;
     const n = an.name;
     if (n.startsWith('sing')) return; // aún cantando: updateHold vuelve al baile cuando expire
     if (beat % Math.max(1, Math.round(this.def.danceEvery * this.danceSpeed)) !== 0) return;
+    this.danceNow(force);
+  }
+
+  /** Character.dance() de Psych sin la comprobación de beat */
+  danceNow(force = true) {
+    const an = this.anim!;
     this.specialAnim = false;
     this.setColor('#ffffff');
     const sx = this.idleSuffix;
     if (an.has('danceLeft' + sx)) { this.danced = !this.danced; an.play((this.danced ? 'danceRight' : 'danceLeft') + sx, true); }
-    else an.play(an.has('idle' + sx) ? 'idle' + sx : 'idle', true);
+    else if (an.has('idle' + sx)) an.play('idle' + sx, force);
+    else if (!sx && an.has('idle')) an.play('idle', force);
   }
 
   /** fuerza el baile aunque esté cantando (characterDance de Psych) */
   forceDance() { this.specialAnim = false; this.holdTimer = 0; const n = this.anim!.name; if (n.startsWith('sing')) this.anim!.cur = null; this.dance(0); }
 
   /** llamado cada frame; stepMs = duración de un paso (1/4 de beat) */
-  updateHold(dtMs: number, stepMs: number, holdingKey: boolean) {
+  updateHold(dtMs: number, stepMs: number, holdingKey: boolean, legacy = false) {
     const an = this.anim!;
+    if (legacy) {
+      // Psych 0.4: Boyfriend vuelve a 'idle' (desde el frame 10) al acabar la animación de fallo
+      if (this.isPlayer && an.name.endsWith('miss') && an.finished && an.has('idle')) {
+        an.play('idle', true);
+        const len = an.cur?.frames.length ?? 1;
+        an.frame = Math.min(10, len - 1);
+        return;
+      }
+      if (!an.name.startsWith('sing')) { if (this.isPlayer) this.holdTimer = 0; return; }
+      this.holdTimer += dtMs;
+      if (this.isPlayer && (holdingKey || an.name.endsWith('miss'))) return;
+      if (this.holdTimer >= stepMs * this.def.singDuration) { this.holdTimer = 0; this.danceNow(false); }
+      return;
+    }
     if (!an.name.startsWith('sing')) return;
     this.holdTimer += dtMs;
     // el jugador mantiene la pose mientras sostenga la tecla (como en el juego original)

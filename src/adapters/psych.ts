@@ -12,7 +12,11 @@ export function psychChartPaths(song: string, diff: string): { chart: string; ev
   return { chart: `data/${s}/${file}`, events: `data/${s}/events.json` };
 }
 
-export function parsePsychChart(raw: Json, eventsRaw: Json | null): InternalChart {
+/** Psych Engine 0.4.x: no lee song.events ni gfVersion (solo eventos en sectionNotes/events.json y player3). */
+export function isLegacyPsych(engine?: string): boolean { return /^psych-0\.[0-4]\./.test(engine ?? ''); }
+
+export function parsePsychChart(raw: Json, eventsRaw: Json | null, engine?: string): InternalChart {
+  const legacy = isLegacyPsych(engine);
   const data: Json = raw && typeof raw.song === 'object' && raw.song !== null ? raw.song : raw;
   if (!data || !Array.isArray(data.notes)) throw new Error('El chart no tiene el formato Psych/legacy esperado (falta "notes").');
   const warnings: string[] = [];
@@ -71,10 +75,10 @@ export function parsePsychChart(raw: Json, eventsRaw: Json | null): InternalChar
   }
 
   const evSources: Json[] = [];
-  if (Array.isArray(data.events)) evSources.push(...data.events);
+  if (Array.isArray(data.events) && !legacy) evSources.push(...data.events);
   if (eventsRaw) {
     const ed = eventsRaw.song && typeof eventsRaw.song === 'object' ? eventsRaw.song : eventsRaw;
-    if (Array.isArray(ed.events)) evSources.push(...ed.events);
+    if (Array.isArray(ed.events) && !legacy) evSources.push(...ed.events);
     // events.json antiguo con eventos en sectionNotes
     if (Array.isArray(ed.notes)) for (const sec of ed.notes) for (const n of sec.sectionNotes ?? []) if (num(n[1], 0) < 0) pushEvent(num(n[0]), n[2], n[3], n[4]);
   }
@@ -95,9 +99,10 @@ export function parsePsychChart(raw: Json, eventsRaw: Json | null): InternalChar
     events,
     player: str(data.player1, 'bf'),
     opponent: str(data.player2, 'dad'),
-    gf: str(data.gfVersion ?? data.player3, 'gf'),
+    gf: legacy ? str(data.player3, '') || 'gf' : str(data.gfVersion ?? data.player3, 'gf'),
     stage: str(data.stage, ''),
     arrowSkin: str(data.arrowSkin, '') || undefined,
+    splashSkin: str(data.splashSkin, '') || undefined,
     warnings,
   });
 }

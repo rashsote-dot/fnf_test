@@ -49,19 +49,30 @@ El sitio se vuelve a publicar solo.
 | Lo que subes | Resultado |
 |---|---|
 | Carpeta de mod de **Psych Engine** 0.6 / 0.7 / 1.0 (`mods/MiMod/…`) | ✅ Automático |
+| Juego completo con **Psych Engine 0.4** (`mods/` sin subcarpeta, como VS Kapi: Arcade Showdown) | ✅ Automático, con el comportamiento exacto de 0.4 |
 | Juego completo con **PsychEngine.exe** (`assets/`, `assets/shared/`, `mods/`) | ✅ Automático |
 | Mod de **V-Slice** (FNF 0.3+) | ✅ Automático (datos copiados tal cual) |
 | Juego antiguo **FNF 0.2.x / Kade** con `.exe` (personajes programados en el ejecutable) | ⚠️ Importa canciones y audio; los personajes hay que adaptarlos a mano (ver `docs/agregar-mod.md`, ejemplo VS Garcello) |
 | Codename Engine | ❌ Aún no |
 
-Lo que **siempre** hace el conversor: copia solo lo que usan las canciones, reduce texturas gigantes (≤ 4096 px,
-anotando la escala en `manifest.textureScale` para que el motor la compense sin tocar los JSON del mod),
-convierte audio a `.ogg` + `.m4a` (incluidas las voces por personaje, `vocals_file`), copia los **scripts Lua**
-con las imágenes, sonidos, fuentes y personajes que usan, copia la **skin de notas**, los iconos, las puntuaciones
-y la cuenta atrás del propio mod, y genera la portada. Los mods que no traen skin usan la de Psych por defecto.
+Lo que **siempre** hace el conversor: copia solo lo que usan las canciones **tal cual** (charts, personajes,
+escenarios, scripts, imágenes y fuentes sin modificar ni reempaquetar), convierte audio a `.ogg` + `.m4a`
+(incluidas las voces por personaje, `vocals_file`), copia los **scripts Lua** con las imágenes, sonidos, vídeos,
+fuentes y personajes que usan, la **skin de notas**, las salpicaduras, los iconos, las puntuaciones, la cuenta
+atrás y los sonidos del propio juego, y genera la portada.
+
+**Versión del motor.** Si el `.zip` trae el `PsychEngine.exe`, el conversor lee su versión y la guarda en
+`manifest.engine` (p. ej. `psych-0.4.2`). La web imita entonces ese motor concreto: qué scripts carga, qué eventos
+lee el chart (0.4 no lee `song.events` ni `gfVersion`), la cuenta atrás, las puntuaciones, el HUD, las
+salpicaduras, la cámara, la pantalla de game over y los errores que daba el original. Así el mod se ve como en
+su ejecutable y no como en un Psych más moderno.
+
+**Texturas grandes.** Ya no se reducen al importar (reempaquetar quitaba frames que solo usan los scripts y
+estropeaba sprites). Si la tarjeta gráfica de un visitante no admite una imagen tan grande, la web la reduce al
+cargarla solo en ese equipo. Para reducirlas al importar (mods muy pesados) usa `--optimizar`.
 
 Los scripts Lua se ejecutan en la web con un intérprete aislado (ver `docs/scripts.md`). Lo que **no** se
-reproduce: HScript (`.hx`), vídeos y shaders. El informe los enumera. Si un mod depende mucho de ellos, se puede
+reproduce: HScript (`.hx`) y shaders. El informe los enumera. Si un mod depende mucho de ellos, se puede
 añadir un script JavaScript a mano (ejemplo real: `public/mods/aura-funkin/scripts/aura.js`).
 
 ## Validar los mods publicados

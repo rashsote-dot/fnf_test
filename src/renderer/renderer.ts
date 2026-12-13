@@ -12,6 +12,8 @@ export interface Renderer {
   createTexture(src: ImageBitmap | HTMLCanvasElement | OffscreenCanvas, label: string): Texture;
   deleteTexture(t: Texture): void;
   white: Texture;
+  /** lado máximo de textura que admite la GPU */
+  readonly maxTextureSize: number;
   begin(clear: string): void;
   /** quad con esquinas TL, TR, BR, BL; color RGBA 0..1 (sin premultiplicar) */
   quad(f: Frame, x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, r: number, g: number, b: number, a: number, flipX: boolean): void;
@@ -47,6 +49,7 @@ const STRIDE = 5; // x, y, u, v, color(u32) → 5 * 4 bytes
 
 export class WebGL2Renderer implements Renderer {
   readonly kind = 'webgl2' as const;
+  maxTextureSize = 4096;
   width = 0; height = 0;
   private gl: WebGL2RenderingContext;
   private buf: ArrayBuffer = new ArrayBuffer(MAX_QUADS * 4 * STRIDE * 4);
@@ -62,6 +65,7 @@ export class WebGL2Renderer implements Renderer {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, powerPreference: 'high-performance', desynchronized: true, preserveDrawingBuffer: false });
     if (!gl) throw new Error('WebGL2 no disponible');
     this.gl = gl;
+    this.maxTextureSize = Math.max(2048, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number || 4096);
     const prog = gl.createProgram()!;
     for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]] as const) {
       const s = gl.createShader(type)!;
@@ -179,6 +183,7 @@ export class WebGL2Renderer implements Renderer {
 // ---------------------------------------------------------------- Canvas2D (respaldo)
 export class Canvas2DRenderer implements Renderer {
   readonly kind = 'canvas2d' as const;
+  readonly maxTextureSize = 16384;
   width = 0; height = 0;
   private ctx: CanvasRenderingContext2D;
   white: Texture;
