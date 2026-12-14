@@ -207,7 +207,13 @@ def _copy_atlas(vfs, ref, out_root, keep=None, report=None):
     with Image.open(png) as im:
         w, h = im.size
     if KEEP_ORIGINAL['on'] and max(w, h) <= 16384:
-        pass  # se copia tal cual (sin reempaquetar ni reducir)
+        # Sin pérdida: solo se quitan los huecos vacíos de las hojas grandes (los frames quedan idénticos píxel a
+        # píxel y con todas sus animaciones). Ahorra mucha memoria de GPU, que era lo que causaba lag.
+        if w * h >= 2048 * 2048:
+            res = lossless_pack(png, xml, dst)
+            if res:
+                log(f'Atlas {ref}: {w}x{h} → {res[0]}x{res[1]} sin pérdida ({w * h * 4 // 1048576}→{res[0] * res[1] * 4 // 1048576} MB de GPU)')
+                return 1.0
     elif xml and (max(w, h) > MAX_TEX or w * h > MAX_TEX * MAX_TEX * 0.55):
         res = repack(png, xml, dst, keep)
         log(f'Atlas {ref}: {w}x{h} → {res["sheet"][0]}x{res["sheet"][1]} (escala {res["scale"]}, {res["gpuMB_before"]}→{res["gpuMB_after"]} MB de GPU)')
@@ -222,6 +228,41 @@ def _copy_atlas(vfs, ref, out_root, keep=None, report=None):
     if xml:
         shutil.copyfile(xml, str(dst) + '.xml')
     return 1.0
+
+
+def lossless_pack(png, xml, dst):
+    """Reempaqueta sin pérdida (o recorta el borde transparente de una imagen suelta). Devuelve (ancho, alto) o None."""
+    if xml:
+        tmpdir = tempfile.mkdtemp()
+        try:
+            base = Path(tmpdir) / 'a'
+            shutil.copyfile(png, str(base) + '.png'); shutil.copyfile(xml, str(base) + '.xml')
+            out = Path(tmpdir) / 'b'
+            r = subprocess.run([sys.executable, str(HERE.parent / 'repack_atlas.py'), str(base), str(out), '--max', '8192', '--lossless'], capture_output=True, text=True)
+            if r.returncode != 0:
+                return None
+            res = json.loads(r.stdout.strip().splitlines()[-1])
+            if res['gpuMB_after'] > res['gpuMB_before'] * 0.85:
+                return None
+            shutil.copyfile(str(out) + '.png', str(dst) + '.png')
+            # el XML conserva el nombre de imagen original
+            x = (Path(str(out) + '.xml')).read_text(encoding='utf-8').replace('imagePath="b.png"', f'imagePath="{Path(str(dst)).name}.png"')
+            Path(str(dst) + '.xml').write_text(x, encoding='utf-8')
+            return tuple(res['sheet'])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    with Image.open(png) as im:
+        im = im.convert('RGBA')
+        W, H = im.size
+        bb = im.getbbox()
+        if not bb or (bb[2] - bb[0]) * (bb[3] - bb[1]) > W * H * 0.85:
+            return None
+        im.crop(bb).save(str(dst) + '.png')
+    # un frame con el mismo tamaño y posición que la imagen original (frameX/frameY = desplazamiento del recorte)
+    Path(str(dst) + '.xml').write_text(
+        f'<?xml version="1.0" encoding="utf-8"?>\n<TextureAtlas imagePath="{Path(str(dst)).name}.png">\n'
+        f'\t<SubTexture name="full0000" x="0" y="0" width="{bb[2] - bb[0]}" height="{bb[3] - bb[1]}" frameX="{-bb[0]}" frameY="{-bb[1]}" frameWidth="{W}" frameHeight="{H}"/>\n</TextureAtlas>\n', encoding='utf-8')
+    return (bb[2] - bb[0], bb[3] - bb[1])
 
 
 def repack(png, xml, dst, keep):

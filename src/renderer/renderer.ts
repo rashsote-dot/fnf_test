@@ -10,6 +10,8 @@ export interface Renderer {
   readonly height: number;
   resize(w: number, h: number): void;
   createTexture(src: ImageBitmap | HTMLCanvasElement | OffscreenCanvas, label: string): Texture;
+  /** vuelve a subir el contenido de un lienzo a una textura existente (textos que cambian) */
+  updateTexture(t: Texture, src: HTMLCanvasElement): void;
   deleteTexture(t: Texture): void;
   white: Texture;
   /** lado máximo de textura que admite la GPU */
@@ -125,6 +127,19 @@ export class WebGL2Renderer implements Renderer {
     return { id: texSeq++, width: w, height: h, source: src, gl: t, bytes, label };
   }
 
+  updateTexture(t: Texture, src: HTMLCanvasElement) {
+    const gl = this.gl;
+    if (!t.gl) return;
+    this.flush();
+    gl.bindTexture(gl.TEXTURE_2D, t.gl);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    this.cur = null;
+    const bytes = src.width * src.height * 4;
+    Diag.textureBytes += bytes - t.bytes;
+    t.width = src.width; t.height = src.height; t.bytes = bytes; t.source = src;
+  }
+
   deleteTexture(t: Texture) {
     if (t.gl) { this.gl.deleteTexture(t.gl); t.gl = null; Diag.textureBytes -= t.bytes; }
   }
@@ -201,6 +216,11 @@ export class Canvas2DRenderer implements Renderer {
     const bytes = src.width * src.height * 4;
     Diag.textureBytes += bytes;
     return { id: texSeq++, width: src.width, height: src.height, source: src, gl: null, bytes, label };
+  }
+  updateTexture(t: Texture, src: HTMLCanvasElement) {
+    const bytes = src.width * src.height * 4;
+    Diag.textureBytes += bytes - t.bytes;
+    t.width = src.width; t.height = src.height; t.bytes = bytes; t.source = src;
   }
   deleteTexture(t: Texture) { if (t.source instanceof ImageBitmap) t.source.close(); Diag.textureBytes -= t.bytes; }
   begin(clear: string) {

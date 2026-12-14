@@ -1,8 +1,4 @@
-[warning] [.WebGL-0x15bc00d3ae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[warning] [.WebGL-0x15bc00d3ae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[warning] [.WebGL-0x15bc00d3ae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[warning] [.WebGL-0x15bc00d3ae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)
-[warning] [Funkade] El mod no incluye a "gf": se oculta.
-[warning] [Funkade] Personaje "dad" no disponible en el mod: se usa un personaje de reemplazo.
-[warning] [Funkade] El mod no incluye a "gfrock": se oculta.
-[warning] [Funkade] Script custom_events/dadgroupangle.lua:onUpdate: se esperaba un número, se obtuvo string (línea 16)
+[warning] [.WebGL-0x32ac00fae000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[warning] [.WebGL-0x32ac00fae000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[warning] [.WebGL-0x32ac00fae000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[warning] [.WebGL-0x32ac00fae000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)

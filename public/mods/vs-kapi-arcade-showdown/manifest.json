@@ -135,6 +135,7 @@
     "images/go.png",
     "images/good.png",
     "images/halloween_bggame.png",
+    "images/halloween_bggame.xml",
     "images/healthBar.png",
     "images/icons/icon-bf.png",
     "images/icons/icon-gf.png",
@@ -232,5 +233,5 @@
     "stages/sunset.json",
     "stages/sunset.lua"
   ],
-  "sizeBytes": 112907513
+  "sizeBytes": 107900879
 }

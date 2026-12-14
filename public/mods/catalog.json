@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-13T22:55:43.269Z",
+  "generated": "2026-12-14T00:23:48.763Z",
   "mods": [
     {
       "id": "vs-kapi-arcade-showdown",
@@ -10,7 +10,7 @@
       "category": "Mods de la comunidad",
       "cover": "cover.webp",
       "popularity": 60,
-      "sizeBytes": 112907513,
+      "sizeBytes": 107900879,
       "songCount": 5,
       "format": "psych",
       "compatibility": "full",

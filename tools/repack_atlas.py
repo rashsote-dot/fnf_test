@@ -9,6 +9,7 @@ y no cargan en GPUs que solo admiten 4096 px (la mayoría de móviles). Esta her
   2. elimina frames duplicados (misma región o mismos píxeles)
   3. recorta los bordes transparentes (ajustando frameX/frameY, así los offsets no cambian)
   4. empaqueta todo en una sola hoja de como máximo --max px; si no cabe, reduce la escala
+     (con --lossless nunca reduce: los frames quedan idénticos píxel a píxel)
   5. escribe el PNG + XML nuevos e imprime la escala aplicada (multiplica la "scale" del personaje por 1/escala)
 
 Uso:
@@ -56,6 +57,7 @@ def main():
     ap.add_argument('--keep', nargs='*', default=None, help='prefijos de animación a conservar')
     ap.add_argument('--max', type=int, default=4096)
     ap.add_argument('--scale', type=float, default=1.0, help='escala inicial (se reduce sola si no cabe)')
+    ap.add_argument('--lossless', action='store_true', help='sin pérdida: nunca reduce la escala (sale con código 3 si no cabe)')
     args = ap.parse_args()
 
     img = Image.open(args.src + '.png').convert('RGBA')
@@ -94,6 +96,8 @@ def main():
         pos, height = shelf_pack(sizes, width)
         if height <= args.max:
             break
+        if args.lossless:
+            sys.exit(3)
         scale *= 0.92
 
     sheet = Image.new('RGBA', (width, height), (0, 0, 0, 0))

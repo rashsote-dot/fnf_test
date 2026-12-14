@@ -364,7 +364,6 @@ export class PlayState implements Scene, PsychHost {
         ...['gameOver', 'gameOverEnd'].map((n) => this.loadMusic(n)),
         ...['healthBar', 'timeBar'].map((n) => this.modImage(n)),
         this.loadSplash(this.chart.splashSkin || 'noteSplashes'),
-        (async () => { if (this.hasFile('characters/bf.json')) this.deathChar = await this.loadCharacter('bf', true, false, true); })(),
       ]);
     })() : Promise.resolve();
 
@@ -587,6 +586,7 @@ export class PlayState implements Scene, PsychHost {
 
     this.input.onLane = (lane, down, ts) => this.onLane(lane, down, ts);
     this.input.onKey = (e) => {
+      if (this.dying) return true;
       if (this.dead) {
         if (e.repeat) return true;
         if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); this.deathConfirm(); return true; }
@@ -959,8 +959,24 @@ export class PlayState implements Scene, PsychHost {
   }
 
   // ---------------- game over (GameOverSubstate de 0.4.2)
+  private dying = false;
+
+  /** el personaje de la muerte se carga al morir (como GameOverSubstate), no ocupa memoria durante la partida */
   private legacyDie() {
+    if (this.dying) return;
+    this.dying = true;
     this.song.stop();
+    this.input.releaseAll();
+    void (async () => {
+      if (!this.deathChar && this.hasFile('characters/bf.json')) {
+        try { this.deathChar = await this.loadCharacter('bf', true, false, true); } catch { this.deathChar = null; }
+      }
+      this.dying = false;
+      this.beginDeath();
+    })();
+  }
+
+  private beginDeath() {
     this.lua?.setVar('inGameOver', true);
     const src = this.chars.bf;
     const dc = this.deathChar ?? src;
@@ -1451,6 +1467,7 @@ export class PlayState implements Scene, PsychHost {
   update(now: number, dt: number) {
     this.syncScrollLayout();
     if (this.dead) { this.updateDead(dt); return; }
+    if (this.dying) return;
     if (!this.started || this.paused || this.ended) return;
     this.conductor.sync();
     const t = this.conductor.songTimeAt(now, this.song.startCtx);
@@ -1988,7 +2005,9 @@ export class PlayState implements Scene, PsychHost {
     t.dirty = false;
     const size = Math.max(4, Math.min(300, t.size));
     const font = `${size}px ${t.font ? `"${t.font}", ` : ''}"vcr", monospace`;
-    const c = document.createElement('canvas');
+    // un lienzo por texto, reutilizado: cambiar la puntuación no crea lienzos ni texturas nuevas en cada nota
+    const holder = t as LText & { canvas?: HTMLCanvasElement };
+    const c = (holder.canvas ??= document.createElement('canvas'));
     const cx = c.getContext('2d')!;
     cx.font = font;
     const lines = String(t.text).split('\n');
@@ -2008,10 +2027,15 @@ export class PlayState implements Scene, PsychHost {
       cx.fillStyle = t.color;
       cx.fillText(line, x, y);
     });
-    if (t.s.frame) this.renderer.deleteTexture(t.s.frame.tex);
-    const tex = this.renderer.createTexture(c, 'luatext:' + t.tag);
-    this.scope.track(tex);
-    t.s.frame = fullFrame(tex);
+    if (t.s.frame && t.s.frame.tex.source === c) {
+      this.renderer.updateTexture(t.s.frame.tex, c);
+      t.s.frame = fullFrame(t.s.frame.tex);
+    } else {
+      if (t.s.frame) this.renderer.deleteTexture(t.s.frame.tex);
+      const tex = this.renderer.createTexture(c, 'luatext:' + t.tag);
+      this.scope.track(tex);
+      t.s.frame = fullFrame(tex);
+    }
     t.s.x = t.x - pad; t.s.y = t.y - pad;
   }
 
