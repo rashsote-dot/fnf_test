@@ -39,7 +39,10 @@ export class Engine {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(320, Math.round(Math.min(rect.width * dpr, 2560) * this.resScale));
+    // FNF se diseñó a 1280x720: por encima de la altura elegida el lienzo se escala con CSS (en pantalla completa
+    // un monitor 1080p/1440p con escalado de Windows pedía hasta 2560x1440, 4 veces los píxeles de la ventana)
+    const maxW = Math.round(((settings.maxRes || 720) * 16) / 9);
+    const w = Math.max(320, Math.round(Math.min(rect.width * dpr, maxW) * this.resScale));
     const h = Math.round((w * 9) / 16);
     if (w !== this.renderer.width || h !== this.renderer.height) this.renderer.resize(w, h);
     Diag.resolutionScale = this.resScale;

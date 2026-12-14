@@ -111,7 +111,6 @@ try {
       ['aura-funkin', 'aura-battle', 'aura', { bot: true }],
       ['nocturnal-protocol-fan-recreation', 'nocturnal-protocol', 'hard', { bot: true }],
       ['fnf-rivals-demo', 'catfight', 'hard', { bot: true }],
-      ['vs-agoti', 'parasite', 'hard', { bot: true }],
       ['vs-fernan', 'bite', 'fernan', { bot: true }],
       ['vs-kapi-arcade-showdown', 'wocky', 'hard', { bot: true }],
       ['vs-kapi-arcade-showdown', 'beathoven', 'hard', { bot: true }],

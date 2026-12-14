@@ -14,6 +14,8 @@ export interface Settings {
   botplay: boolean;
   keys: string[][]; // 4 carriles × hasta 2 teclas (KeyboardEvent.code)
   missSounds: boolean;
+  /** altura máxima de la resolución interna (720 = la nativa de FNF). En pantalla completa evita dibujar 4 veces más píxeles */
+  maxRes: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -32,6 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   botplay: false,
   keys: [['KeyD', 'ArrowLeft'], ['KeyF', 'ArrowDown'], ['KeyJ', 'ArrowUp'], ['KeyK', 'ArrowRight']],
   missSounds: true,
+  maxRes: 720,
 };
 
 const KEY = 'funkade.settings.v1';

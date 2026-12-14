@@ -186,44 +186,64 @@
     </div>
   </footer>
 
-  <dialog id="dlg-settings" class="dialog">
+  <dialog id="dlg-settings" class="dialog settings-dlg">
     <form method="dialog" id="settings-form">
-      <div class="dialog-head"><h2>Ajustes</h2><button value="close" class="ghost icon-only" aria-label="Cerrar">✕</button></div>
-      <div class="settings-grid">
-        <fieldset><legend>Rendimiento</legend>
-          <label>Límite de FPS <select name="fpsCap"><option value="0">Sin límite (pantalla)</option><option value="30">30</option><option value="60">60</option><option value="120">120</option><option value="144">144</option><option value="240">240</option></select></label>
-          <label>Calidad gráfica <select name="quality"><option value="auto">Automática</option><option value="high">Alta</option><option value="medium">Media</option><option value="low">Baja</option></select></label>
-          <label>Renderizador <select name="renderer"><option value="auto">Automático (WebGL2)</option><option value="webgl2">WebGL2</option><option value="canvas2d">Canvas2D</option></select></label>
-          <label class="check"><input type="checkbox" name="showFps"> Contador de FPS</label>
-          <label class="check"><input type="checkbox" name="showDiag"> Panel de diagnóstico (F3)</label>
-        </fieldset>
-        <fieldset><legend>Audio</legend>
-          <label>Volumen general <input type="range" name="masterVol" min="0" max="1" step="0.05"></label>
-          <label>Música <input type="range" name="musicVol" min="0" max="1" step="0.05"></label>
-          <label>Efectos <input type="range" name="sfxVol" min="0" max="1" step="0.05"></label>
-          <label class="check"><input type="checkbox" name="missSounds"> Sonido al fallar</label>
-          <label>Desfase de audio (ms) <input type="number" name="offsetMs" min="-500" max="500" step="1"></label>
-          <small class="muted">Si las notas llegan antes que la música, aumenta el desfase.</small>
-        </fieldset>
-        <fieldset><legend>Juego</legend>
-          <label class="check"><input type="checkbox" name="downscroll"> Notas hacia abajo (downscroll)</label>
-          <label class="check"><input type="checkbox" name="ghostTapping"> Ghost tapping</label>
-          <label class="check"><input type="checkbox" name="botplay"> Modo automático (bot)</label>
-          <label>Velocidad de scroll <input type="number" name="scrollSpeed" min="0" max="5" step="0.1"></label>
-          <small class="muted">0 = la del chart.</small>
-        </fieldset>
-        <fieldset><legend>Teclas</legend>
-          <div id="keybinds" class="keybinds"></div>
-          <small class="muted">Haz clic en una tecla y pulsa la nueva.</small>
-        </fieldset>
-        <fieldset><legend>Almacenamiento</legend>
-          <p id="storage-info" class="muted small">—</p>
-          <button type="button" class="ghost" id="btn-clear-cache">Vaciar caché de mods</button>
-        </fieldset>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" class="ghost" id="btn-reset-settings">Restablecer</button>
-        <button value="close" class="btn primary">Listo</button>
+      <div class="st-layout">
+        <nav class="st-nav" aria-label="Secciones de ajustes">
+          <div class="st-title"><span class="st-gear" aria-hidden="true">⚙</span><h2>Ajustes</h2></div>
+          <button type="button" class="st-tab" data-tab="video" aria-selected="true"><span class="st-ico" aria-hidden="true">🖥</span><span>Gráficos</span></button>
+          <button type="button" class="st-tab" data-tab="audio"><span class="st-ico" aria-hidden="true">🔊</span><span>Audio</span></button>
+          <button type="button" class="st-tab" data-tab="game"><span class="st-ico" aria-hidden="true">🎮</span><span>Jugabilidad</span></button>
+          <button type="button" class="st-tab" data-tab="keys"><span class="st-ico" aria-hidden="true">⌨</span><span>Controles</span></button>
+          <button type="button" class="st-tab" data-tab="data"><span class="st-ico" aria-hidden="true">💾</span><span>Datos</span></button>
+          <div class="st-nav-foot"><button type="button" class="ghost st-reset" id="btn-reset-settings">↺ Restablecer todo</button></div>
+        </nav>
+        <div class="st-main">
+          <div class="st-top"><h3 id="st-heading">Gráficos</h3><button value="close" class="ghost icon-only st-close" aria-label="Cerrar">✕</button></div>
+          <div class="st-scroll">
+            <section class="st-panel" data-panel="video">
+              <div class="st-row">
+                <div class="st-txt"><b>Calidad gráfica</b><small>Automática baja la resolución sola si el juego va lento.</small></div>
+                <div class="seg"><label><input type="radio" name="quality" value="auto"><span>Auto</span></label><label><input type="radio" name="quality" value="high"><span>Alta</span></label><label><input type="radio" name="quality" value="medium"><span>Media</span></label><label><input type="radio" name="quality" value="low"><span>Baja</span></label></div>
+              </div>
+              <div class="st-row">
+                <div class="st-txt"><b>Resolución máxima</b><small>720p es la resolución original de FNF y la más fluida en pantalla completa.</small></div>
+                <div class="seg"><label><input type="radio" name="maxRes" value="720"><span>720p</span></label><label><input type="radio" name="maxRes" value="1080"><span>1080p</span></label><label><input type="radio" name="maxRes" value="1440"><span>1440p</span></label></div>
+              </div>
+              <div class="st-row">
+                <div class="st-txt"><b>Límite de FPS</b><small>«Pantalla» usa la frecuencia de tu monitor.</small></div>
+                <div class="seg"><label><input type="radio" name="fpsCap" value="0"><span>Pantalla</span></label><label><input type="radio" name="fpsCap" value="60"><span>60</span></label><label><input type="radio" name="fpsCap" value="120"><span>120</span></label><label><input type="radio" name="fpsCap" value="144"><span>144</span></label><label><input type="radio" name="fpsCap" value="240"><span>240</span></label></div>
+              </div>
+              <div class="st-row">
+                <div class="st-txt"><b>Renderizador</b><small>Se aplica al recargar la página.</small></div>
+                <div class="seg"><label><input type="radio" name="renderer" value="auto"><span>Auto</span></label><label><input type="radio" name="renderer" value="webgl2"><span>WebGL2</span></label><label><input type="radio" name="renderer" value="canvas2d"><span>Canvas2D</span></label></div>
+              </div>
+              <label class="st-row"><div class="st-txt"><b>Contador de FPS</b><small>Muestra los FPS en una esquina del juego.</small></div><span class="switch"><input type="checkbox" name="showFps"><i></i></span></label>
+              <label class="st-row"><div class="st-txt"><b>Panel de diagnóstico</b><small>También con la tecla <kbd>F3</kbd>.</small></div><span class="switch"><input type="checkbox" name="showDiag"><i></i></span></label>
+            </section>
+            <section class="st-panel" data-panel="audio" hidden>
+              <div class="st-row"><div class="st-txt"><b>Volumen general</b></div><div class="slider"><input type="range" name="masterVol" min="0" max="1" step="0.05"><output></output></div></div>
+              <div class="st-row"><div class="st-txt"><b>Música</b></div><div class="slider"><input type="range" name="musicVol" min="0" max="1" step="0.05"><output></output></div></div>
+              <div class="st-row"><div class="st-txt"><b>Efectos</b></div><div class="slider"><input type="range" name="sfxVol" min="0" max="1" step="0.05"><output></output></div></div>
+              <label class="st-row"><div class="st-txt"><b>Sonido al fallar</b><small>El sonido de fallo de cada nota.</small></div><span class="switch"><input type="checkbox" name="missSounds"><i></i></span></label>
+              <div class="st-row"><div class="st-txt"><b>Desfase de audio</b><small>Si las notas llegan antes que la música, súbelo.</small></div><div class="stepper"><button type="button" data-step="-5" data-for="offsetMs">−</button><input type="number" name="offsetMs" min="-500" max="500" step="1"><span>ms</span><button type="button" data-step="5" data-for="offsetMs">+</button></div></div>
+            </section>
+            <section class="st-panel" data-panel="game" hidden>
+              <label class="st-row"><div class="st-txt"><b>Downscroll</b><small>Las notas bajan en vez de subir.</small></div><span class="switch"><input type="checkbox" name="downscroll"><i></i></span></label>
+              <label class="st-row"><div class="st-txt"><b>Ghost tapping</b><small>Pulsar sin nota no cuenta como fallo.</small></div><span class="switch"><input type="checkbox" name="ghostTapping"><i></i></span></label>
+              <label class="st-row"><div class="st-txt"><b>Modo automático (bot)</b><small>El juego toca solo; la partida no se guarda en el podio.</small></div><span class="switch"><input type="checkbox" name="botplay"><i></i></span></label>
+              <div class="st-row"><div class="st-txt"><b>Velocidad de scroll</b><small>0 = la de la canción.</small></div><div class="stepper"><button type="button" data-step="-0.1" data-for="scrollSpeed">−</button><input type="number" name="scrollSpeed" min="0" max="5" step="0.1"><span>×</span><button type="button" data-step="0.1" data-for="scrollSpeed">+</button></div></div>
+            </section>
+            <section class="st-panel" data-panel="keys" hidden>
+              <p class="st-hint">Haz clic en una tecla y pulsa la nueva. <kbd>Esc</kbd> cancela.</p>
+              <div id="keybinds" class="keybinds"></div>
+            </section>
+            <section class="st-panel" data-panel="data" hidden>
+              <div class="st-row"><div class="st-txt"><b>Caché de mods</b><small id="storage-info">—</small></div><button type="button" class="ghost" id="btn-clear-cache">Vaciar caché</button></div>
+            </section>
+          </div>
+          <div class="st-foot"><small class="muted">Los cambios se guardan al instante.</small><button value="close" class="btn primary">Listo</button></div>
+        </div>
       </div>
     </form>
   </dialog>

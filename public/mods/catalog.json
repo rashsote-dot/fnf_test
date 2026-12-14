@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-14T00:23:48.763Z",
+  "generated": "2026-12-14T01:07:05.119Z",
   "mods": [
     {
       "id": "vs-kapi-arcade-showdown",
@@ -10,7 +10,7 @@
       "category": "Mods de la comunidad",
       "cover": "cover.webp",
       "popularity": 60,
-      "sizeBytes": 107900879,
+      "sizeBytes": 107900905,
       "songCount": 5,
       "format": "psych",
       "compatibility": "full",
@@ -85,20 +85,6 @@
       "format": "psych",
       "compatibility": "partial",
       "path": "mods/nocturnal-protocol-fan-recreation/"
-    },
-    {
-      "id": "vs-agoti",
-      "name": "VS AGOTI",
-      "author": "Autores originales del mod · importado con Funkade",
-      "description": "4 canción(es) importada(s) automáticamente.",
-      "category": "Mods de la comunidad",
-      "cover": "cover.webp",
-      "popularity": 60,
-      "sizeBytes": 109564720,
-      "songCount": 4,
-      "format": "psych",
-      "compatibility": "partial",
-      "path": "mods/vs-agoti/"
     }
   ]
 }

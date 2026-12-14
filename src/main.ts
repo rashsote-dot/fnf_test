@@ -493,15 +493,45 @@ function openSettings() {
     const k = el.name as keyof Settings;
     if (!k || !(k in settings)) continue;
     if (el.type === 'checkbox') el.checked = !!settings[k];
+    else if (el.type === 'radio') el.checked = String(settings[k]) === el.value;
     else el.value = String(settings[k]);
   }
+  syncSliders();
   renderKeybinds();
   void storageInfo().then((s) => ($('storage-info').textContent = s));
   $<HTMLDialogElement>('dlg-settings').showModal();
 }
 
+/** pinta el relleno y el porcentaje de los deslizadores de volumen */
+function syncSliders() {
+  for (const r of Array.from(document.querySelectorAll<HTMLInputElement>('#settings-form .slider input[type=range]'))) {
+    const p = Math.round((Number(r.value) / Number(r.max || 1)) * 100);
+    r.style.setProperty('--p', p + '%');
+    const out = r.nextElementSibling;
+    if (out) out.textContent = p + '%';
+  }
+}
+
+const SETTINGS_TABS: Record<string, string> = { video: 'Gráficos', audio: 'Audio', game: 'Jugabilidad', keys: 'Controles', data: 'Datos' };
+function settingsTab(tab: string) {
+  for (const b of Array.from(document.querySelectorAll<HTMLElement>('#dlg-settings .st-tab'))) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+  for (const p of Array.from(document.querySelectorAll<HTMLElement>('#dlg-settings .st-panel'))) p.hidden = p.dataset.panel !== tab;
+  $('st-heading').textContent = SETTINGS_TABS[tab] ?? '';
+}
+
 function bindSettings() {
   const f = $<HTMLFormElement>('settings-form');
+  for (const b of Array.from(document.querySelectorAll<HTMLElement>('#dlg-settings .st-tab'))) b.addEventListener('click', () => settingsTab(b.dataset.tab!));
+  // botones − / + de los campos numéricos
+  for (const b of Array.from(f.querySelectorAll<HTMLButtonElement>('.stepper button[data-step]'))) {
+    b.addEventListener('click', () => {
+      const input = f.querySelector<HTMLInputElement>(`input[name="${b.dataset.for}"]`)!;
+      const step = Number(b.dataset.step);
+      const v = Math.min(Number(input.max), Math.max(Number(input.min), Number(input.value) + step));
+      input.value = String(Math.round(v * 100) / 100);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
   f.addEventListener('input', (e) => {
     const el = e.target as HTMLInputElement;
     const k = el.name as keyof Settings;
@@ -509,8 +539,9 @@ function bindSettings() {
     const def = DEFAULT_SETTINGS[k];
     const v = el.type === 'checkbox' ? el.checked : typeof def === 'number' ? Number(el.value) : el.value;
     saveSettings({ [k]: v } as Partial<Settings>);
-    if (k === 'quality') engine?.applyQuality();
+    if (k === 'quality' || k === 'maxRes') engine?.applyQuality();
     if (k === 'renderer') toast('El cambio de renderizador se aplica al recargar la página.');
+    if (k.endsWith('Vol')) syncSliders();
     if (k.endsWith('Vol')) audio?.setVolumes(settings.masterVol, settings.musicVol, settings.sfxVol);
     if (k === 'downscroll' && play) {
       $('hud-score').classList.toggle('down', settings.downscroll);
@@ -523,10 +554,12 @@ function bindSettings() {
 
 function renderKeybinds() {
   const box = $('keybinds');
-  const names = ['← Izquierda', '↓ Abajo', '↑ Arriba', '→ Derecha'];
+  const arrows = ['←', '↓', '↑', '→'];
+  const names = ['Izquierda', 'Abajo', 'Arriba', 'Derecha'];
   box.replaceChildren();
   settings.keys.forEach((codes, lane) => {
-    box.append(h('span', {}, names[lane]));
+    const row = h('div', { class: 'kb-row' }, h('span', { class: `kb-arrow l${lane}`, title: names[lane], 'aria-label': names[lane] }, arrows[lane]));
+    box.append(row);
     for (let slot = 0; slot < 2; slot++) {
       const b = btn(codes[slot] ? keyLabel(codes[slot]) : '—', () => {
         b.classList.add('wait'); b.textContent = '…';
@@ -545,7 +578,10 @@ function renderKeybinds() {
         };
         window.addEventListener('keydown', onKey, true);
       });
-      box.append(b);
+      b.classList.add('kb-key');
+      if (!codes[slot]) b.classList.add('empty');
+      b.setAttribute('aria-label', `${names[lane]}, tecla ${slot + 1}: ${codes[slot] ? keyLabel(codes[slot]) : 'vacía'}`);
+      row.append(b);
     }
   });
 }
@@ -616,7 +652,7 @@ async function main() {
     get modId() { return mod?.manifest.id ?? null; },
     diag: () => ({ ...Diag.stats(), drawCalls: Diag.drawCalls, sprites: Diag.sprites, textureMB: Diag.textureBytes / 1048576, renderer: Diag.renderer, loads: Diag.loads, warnings: Diag.warnings }),
     settings,
-    saveSettings: (p: Partial<Settings>) => { saveSettings(p); if ('quality' in p) engine?.applyQuality(); },
+    saveSettings: (p: Partial<Settings>) => { saveSettings(p); if ('quality' in p || 'maxRes' in p) engine?.applyQuality(); },
     startGame,
     select: (song: string, diff?: string) => { selectSong(song); if (diff) { $<HTMLSelectElement>('diff').value = diff; $('diff-seg').querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String((x as HTMLElement).dataset.d === diff))); } },
     stop: stopGame,
